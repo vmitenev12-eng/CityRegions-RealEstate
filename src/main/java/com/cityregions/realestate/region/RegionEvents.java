@@ -21,7 +21,9 @@ import java.util.UUID;
 public final class RegionEvents {
     @SubscribeEvent
     public void onBreak(BlockEvent.BreakEvent event) {
-        if (event.getPlayer() instanceof ServerPlayer player && !allowed(player, event.getPos(), Region.Flag.BUILD)) {
+        if (event.getPlayer() instanceof ServerPlayer player
+                && !allowed(player, event.getPos(), Region.Flag.BUILD)
+                && !LittleTilesRegionBridge.mayBypassBuild(player, event.getPos())) {
             event.setCanceled(true);
             deny(player);
         }
@@ -34,14 +36,16 @@ public final class RegionEvents {
         }
         if (event instanceof BlockEvent.EntityMultiPlaceEvent multiPlaceEvent) {
             for (BlockSnapshot snapshot : multiPlaceEvent.getReplacedBlockSnapshots()) {
-                if (!allowed(player, snapshot.getPos(), Region.Flag.BUILD)) {
+                if (!allowed(player, snapshot.getPos(), Region.Flag.BUILD)
+                        && !LittleTilesRegionBridge.mayBypassBuild(player, snapshot.getPos())) {
                     event.setCanceled(true);
                     deny(player);
                     return;
                 }
             }
         }
-        if (!allowed(player, event.getPos(), Region.Flag.BUILD)) {
+        if (!allowed(player, event.getPos(), Region.Flag.BUILD)
+                && !LittleTilesRegionBridge.mayBypassBuild(player, event.getPos())) {
             event.setCanceled(true);
             deny(player);
         }
@@ -91,7 +95,7 @@ public final class RegionEvents {
         }
     }
 
-    private static boolean allowed(ServerPlayer player, BlockPos pos, Region.Flag flag) {
+    public static boolean allowed(ServerPlayer player, BlockPos pos, Region.Flag flag) {
         RegionData data = RegionData.get(player.serverLevel());
         int level = PermissionLevels.effectiveLevel(player);
         if (level >= 3) {
@@ -122,6 +126,42 @@ public final class RegionEvents {
             return cityFlag != null ? cityFlag : cityDefault(flag);
         }
         return true;
+    }
+
+    public static boolean mayModifyBoundaryMicroBlock(ServerPlayer player, BlockPos targetPos, MicroBox box) {
+        int level = PermissionLevels.effectiveLevel(player);
+        if (level < 2 || level >= 3 || !box.isSingleSixteenthCube()) {
+            return false;
+        }
+
+        RegionData data = RegionData.get(player.serverLevel());
+        String dimension = player.level().dimension().location().toString();
+        Region targetProperty = data.findAt(targetPos, dimension, Region.Type.PROPERTY);
+        if (targetProperty != null) {
+            return false;
+        }
+        Region targetCity = data.findAt(targetPos, dimension, Region.Type.CITY);
+        if (targetCity != null && targetCity.isBlacklisted(player.getUUID())) {
+            return false;
+        }
+
+        for (net.minecraft.core.Direction side : box.boundaryFaces()) {
+            Region property = data.findAt(targetPos.relative(side), dimension, Region.Type.PROPERTY);
+            if (property == null || property.isBlacklisted(player.getUUID())
+                    || !(property.owner().equals(player.getUUID()) || property.isMember(player.getUUID()))) {
+                continue;
+            }
+
+            Region city = data.region(property.parentCityId());
+            if (city != null && city.isBlacklisted(player.getUUID())) {
+                continue;
+            }
+            if (Boolean.FALSE.equals(property.flag(Region.Flag.BUILD))) {
+                continue;
+            }
+            return true;
+        }
+        return false;
     }
 
     private static boolean owns(Region region, UUID player) {

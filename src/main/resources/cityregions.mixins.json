@@ -1,0 +1,13 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "com.cityregions.realestate.mixin",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "cityregions.refmap.json",
+  "mixins": [
+    "LittleTilesActionHandlerMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
