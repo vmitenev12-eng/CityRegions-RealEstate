@@ -1,6 +1,8 @@
 package com.cityregions.realestate.region;
 
 import com.cityregions.realestate.economy.RentalService;
+import com.cityregions.realestate.economy.PropertyTradeService;
+import com.cityregions.realestate.network.RegionNetwork;
 import com.cityregions.realestate.permission.PermissionLevels;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.ParticleTypes;
@@ -151,11 +153,21 @@ public final class RegionEvents {
             return;
         }
         BlockPos target = event.getPos();
+        RegionData data = RegionData.get(player.serverLevel());
+        String dimension = player.level().dimension().location().toString();
+        net.minecraft.world.level.block.entity.BlockEntity clickedBlockEntity =
+                event.getLevel().getBlockEntity(target);
+        Region clickedProperty = data.findAt(target, dimension, Region.Type.PROPERTY);
+        if (clickedBlockEntity instanceof net.minecraft.world.level.block.entity.SignBlockEntity sign
+                && isTradeSign(sign) && clickedProperty != null && isListedForTrade(clickedProperty)) {
+            RegionNetwork.openRentalFor(player, clickedProperty.id());
+            event.setCanceled(true);
+            event.setCancellationResult(net.minecraft.world.InteractionResult.SUCCESS);
+            return;
+        }
         BlockPos placement = event.getLevel().getBlockState(target).canBeReplaced()
                 ? target
                 : target.relative(event.getHitVec().getDirection());
-        RegionData data = RegionData.get(player.serverLevel());
-        String dimension = player.level().dimension().location().toString();
         net.minecraft.world.item.ItemStack heldItem = player.getItemInHand(event.getHand());
         boolean placingFluid = heldItem.getItem() instanceof BucketItem bucket
                 && bucket.getFluid() != Fluids.EMPTY;
@@ -232,10 +244,27 @@ public final class RegionEvents {
         }
         net.minecraft.server.MinecraftServer server = event.getServer();
         RentalService.tick(server.overworld());
+        PropertyTradeService.tick(server.overworld());
         RegionData data = RegionData.get(server.overworld());
         for (net.minecraft.server.level.ServerLevel level : server.getAllLevels()) {
             data.processRentalRollbacks(level);
         }
+    }
+
+    private static boolean isTradeSign(net.minecraft.world.level.block.entity.SignBlockEntity sign) {
+        for (int line = 0; line < 4; line++) {
+            String text = sign.getFrontText().getMessage(line, false).getString().toLowerCase(java.util.Locale.ROOT);
+            if (text.contains("аренд") || text.contains("продаж")
+                    || text.contains("rent") || text.contains("sale")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isListedForTrade(Region property) {
+        return property.marketplaceRentListed()
+                || property.saleMode() != Region.SaleMode.NONE;
     }
 
     private void updateCityPresence(ServerPlayer player, RegionData data) {

@@ -375,7 +375,8 @@ public final class RegionCommands {
             source.sendFailure(Component.literal("Укажите один существующий регион недвижимости и одного игрока."));
             return 0;
         }
-        if (region.tenant() != null || region.rollingBack()) {
+        if (region.tenant() != null || region.rollingBack()
+                || region.saleMode() != Region.SaleMode.NONE) {
             source.sendFailure(Component.translatable(
                     "economy.cityregions_realestate.owner_change_denied"
             ));

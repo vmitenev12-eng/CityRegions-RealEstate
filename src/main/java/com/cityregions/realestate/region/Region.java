@@ -24,6 +24,13 @@ public final class Region {
         PROPERTY
     }
 
+    public enum SaleMode {
+        NONE,
+        LOCAL_DIRECT,
+        MARKET_DIRECT,
+        AUCTION
+    }
+
     public enum Flag {
         BUILD,
         INTERACT,
@@ -48,7 +55,12 @@ public final class Region {
     private final Set<UUID> rentalApplicants = new HashSet<>();
     private final Map<BlockPos, RentalBlockSnapshot> rentalSnapshots = new LinkedHashMap<>();
     private long rentPriceCents;
-    private int taxBasisPoints;
+    private long rentalPeriodOverrideMillis;
+    private long activeRentalPeriodMillis;
+    private int taxBasisPoints = 500;
+    private int saleTaxBasisPoints = 1_000;
+    private int marketSaleCommissionBasisPoints = 500;
+    private int marketRentCommissionBasisPoints = 300;
     private UUID tenant;
     private long nextPaymentAt;
     private long graceDeadlineAt;
@@ -57,6 +69,14 @@ public final class Region {
     private boolean rollingBack;
     private boolean snapshotLimitReached;
     private boolean tenantBuildAllowed;
+    private boolean marketplaceRentListed;
+    private long marketplaceRentExpiresAt;
+    private SaleMode saleMode = SaleMode.NONE;
+    private long salePriceCents;
+    private long saleListedAt;
+    private long saleExpiresAt;
+    private long auctionStepMillis;
+    private UUID auctionBidder;
 
     public Region(String id, Type type, String dimension, String parentCityId, UUID owner, Cuboid initialZone) {
         this(id, type, dimension, parentCityId, owner, initialZone, "", "", "");
@@ -223,11 +243,50 @@ public final class Region {
         return rentPriceCents;
     }
 
+    public long rentalPeriodOverrideMillis() {
+        return rentalPeriodOverrideMillis;
+    }
+
+    public long activeRentalPeriodMillis() {
+        return activeRentalPeriodMillis;
+    }
+
+    public boolean setRentalPeriodOverrideMillis(long periodMillis) {
+        long day = 24L * 60 * 60 * 1_000;
+        if (periodMillis != 0 && (periodMillis < day || periodMillis > 365 * day)) {
+            return false;
+        }
+        rentalPeriodOverrideMillis = periodMillis;
+        return true;
+    }
+
     public boolean setRentPriceCents(long rentPriceCents) {
         if (type != Type.PROPERTY || rentPriceCents < 0 || rentPriceCents > 1_000_000_000_000L) {
             return false;
         }
         this.rentPriceCents = rentPriceCents;
+        if (rentPriceCents == 0) {
+            marketplaceRentListed = false;
+            marketplaceRentExpiresAt = 0;
+        }
+        return true;
+    }
+
+    public boolean marketplaceRentListed() {
+        return marketplaceRentListed;
+    }
+
+    public long marketplaceRentExpiresAt() {
+        return marketplaceRentExpiresAt;
+    }
+
+    public boolean setMarketplaceRentListed(boolean listed, long nowMillis) {
+        if (type != Type.PROPERTY || (listed && (rentPriceCents <= 0 || tenant != null || rollingBack
+                || nowMillis <= 0))) {
+            return false;
+        }
+        marketplaceRentListed = listed;
+        marketplaceRentExpiresAt = listed ? nowMillis + 14L * 24 * 60 * 60 * 1_000 : 0;
         return true;
     }
 
@@ -243,6 +302,86 @@ public final class Region {
         return true;
     }
 
+    public SaleMode saleMode() {
+        return saleMode;
+    }
+
+    public long salePriceCents() {
+        return salePriceCents;
+    }
+
+    public long saleListedAt() {
+        return saleListedAt;
+    }
+
+    public long saleExpiresAt() {
+        return saleExpiresAt;
+    }
+
+    public long auctionStepMillis() {
+        return auctionStepMillis;
+    }
+
+    public UUID auctionBidder() {
+        return auctionBidder;
+    }
+
+    public boolean beginSaleListing(SaleMode mode, long priceCents, long nowMillis, long auctionStepMillis) {
+        long maxAuctionStep = 14L * 24 * 60 * 60 * 1_000;
+        if (type != Type.PROPERTY || mode == SaleMode.NONE || priceCents <= 0
+                || priceCents > 1_000_000_000_000L || tenant != null || rollingBack
+                || saleMode != SaleMode.NONE || nowMillis <= 0) {
+            return false;
+        }
+        if (mode == SaleMode.AUCTION
+                && auctionStepMillis != 3L * 24 * 60 * 60 * 1_000
+                && auctionStepMillis != 7L * 24 * 60 * 60 * 1_000
+                && auctionStepMillis != maxAuctionStep) {
+            return false;
+        }
+        saleMode = mode;
+        salePriceCents = priceCents;
+        saleListedAt = nowMillis;
+        this.auctionStepMillis = mode == SaleMode.AUCTION ? auctionStepMillis : 0;
+        saleExpiresAt = mode == SaleMode.LOCAL_DIRECT
+                ? 0
+                : mode == SaleMode.MARKET_DIRECT
+                ? nowMillis + 14L * 24 * 60 * 60 * 1_000
+                : Math.min(nowMillis + auctionStepMillis, nowMillis + maxAuctionStep);
+        auctionBidder = null;
+        return true;
+    }
+
+    public boolean placeAuctionBid(UUID bidder, long bidCents, long nowMillis) {
+        if (saleMode != SaleMode.AUCTION || bidder.equals(owner) || nowMillis >= saleExpiresAt
+                || (auctionBidder == null ? bidCents < salePriceCents : bidCents <= salePriceCents)) {
+            return false;
+        }
+        salePriceCents = bidCents;
+        auctionBidder = bidder;
+        long maxEnd = saleListedAt + 14L * 24 * 60 * 60 * 1_000;
+        saleExpiresAt = Math.min(nowMillis + auctionStepMillis, maxEnd);
+        return true;
+    }
+
+    public void clearSaleListing() {
+        saleMode = SaleMode.NONE;
+        salePriceCents = 0;
+        saleListedAt = 0;
+        saleExpiresAt = 0;
+        auctionStepMillis = 0;
+        auctionBidder = null;
+    }
+
+    public void transferOwnershipFromSale(UUID newOwner) {
+        setOwner(newOwner);
+        members.clear();
+        blacklist.clear();
+        rentalApplicants.clear();
+        clearSaleListing();
+        tenantBuildAllowed = false;
+    }
+
     public int taxBasisPoints() {
         return taxBasisPoints;
     }
@@ -252,6 +391,42 @@ public final class Region {
             return false;
         }
         this.taxBasisPoints = taxBasisPoints;
+        return true;
+    }
+
+    public int saleTaxBasisPoints() {
+        return saleTaxBasisPoints;
+    }
+
+    public boolean setSaleTaxBasisPoints(int basisPoints) {
+        if (type != Type.CITY || basisPoints < 0 || basisPoints > 10_000) {
+            return false;
+        }
+        saleTaxBasisPoints = basisPoints;
+        return true;
+    }
+
+    public int marketSaleCommissionBasisPoints() {
+        return marketSaleCommissionBasisPoints;
+    }
+
+    public boolean setMarketSaleCommissionBasisPoints(int basisPoints) {
+        if (type != Type.CITY || basisPoints < 0 || basisPoints > 10_000) {
+            return false;
+        }
+        marketSaleCommissionBasisPoints = basisPoints;
+        return true;
+    }
+
+    public int marketRentCommissionBasisPoints() {
+        return marketRentCommissionBasisPoints;
+    }
+
+    public boolean setMarketRentCommissionBasisPoints(int basisPoints) {
+        if (type != Type.CITY || basisPoints < 0 || basisPoints > 10_000) {
+            return false;
+        }
+        marketRentCommissionBasisPoints = basisPoints;
         return true;
     }
 
@@ -303,17 +478,21 @@ public final class Region {
         return rentalApplicants.remove(player);
     }
 
-    public boolean startRental(UUID player, long firstPaymentAt) {
-        if (type != Type.PROPERTY || tenant != null || owner.equals(player) || firstPaymentAt <= 0) {
+    public boolean startRental(UUID player, long firstPaymentAt, long rentalPeriodMillis) {
+        if (type != Type.PROPERTY || tenant != null || owner.equals(player)
+                || firstPaymentAt <= 0 || rentalPeriodMillis <= 0) {
             return false;
         }
         tenant = player;
         nextPaymentAt = firstPaymentAt;
+        activeRentalPeriodMillis = rentalPeriodMillis;
         graceDeadlineAt = 0;
         nextPaymentRetryAt = 0;
         paymentWarningSent = false;
         snapshotLimitReached = false;
         rentalApplicants.clear();
+        marketplaceRentListed = false;
+        marketplaceRentExpiresAt = 0;
         return true;
     }
 
@@ -336,6 +515,7 @@ public final class Region {
     public void beginRentalRollback() {
         tenant = null;
         nextPaymentAt = 0;
+        activeRentalPeriodMillis = 0;
         graceDeadlineAt = 0;
         nextPaymentRetryAt = 0;
         paymentWarningSent = false;
@@ -412,7 +592,14 @@ public final class Region {
         flags.forEach((flag, value) -> flagTags.putBoolean(flag.name(), value));
         tag.put("flags", flagTags);
         tag.putLong("rentPriceCents", rentPriceCents);
+        tag.putLong("rentalPeriodOverrideMillis", rentalPeriodOverrideMillis);
+        tag.putLong("activeRentalPeriodMillis", activeRentalPeriodMillis);
+        tag.putBoolean("marketplaceRentListed", marketplaceRentListed);
+        tag.putLong("marketplaceRentExpiresAt", marketplaceRentExpiresAt);
         tag.putInt("taxBasisPoints", taxBasisPoints);
+        tag.putInt("saleTaxBasisPoints", saleTaxBasisPoints);
+        tag.putInt("marketSaleCommissionBasisPoints", marketSaleCommissionBasisPoints);
+        tag.putInt("marketRentCommissionBasisPoints", marketRentCommissionBasisPoints);
         if (tenant != null) {
             tag.putUUID("tenant", tenant);
         }
@@ -423,6 +610,14 @@ public final class Region {
         tag.putBoolean("rollingBack", rollingBack);
         tag.putBoolean("snapshotLimitReached", snapshotLimitReached);
         tag.putBoolean("tenantBuildAllowed", tenantBuildAllowed);
+        tag.putString("saleMode", saleMode.name());
+        tag.putLong("salePriceCents", salePriceCents);
+        tag.putLong("saleListedAt", saleListedAt);
+        tag.putLong("saleExpiresAt", saleExpiresAt);
+        tag.putLong("auctionStepMillis", auctionStepMillis);
+        if (auctionBidder != null) {
+            tag.putUUID("auctionBidder", auctionBidder);
+        }
 
         ListTag applicantTags = new ListTag();
         rentalApplicants.forEach(uuid -> applicantTags.add(uuidTag(uuid)));
@@ -462,9 +657,40 @@ public final class Region {
             }
         }
         region.rentPriceCents = Math.max(0, Math.min(1_000_000_000_000L, tag.getLong("rentPriceCents")));
-        region.taxBasisPoints = Math.max(0, Math.min(10_000, tag.getInt("taxBasisPoints")));
+        long dayMillis = 24L * 60 * 60 * 1_000;
+        long rentalPeriodOverride = tag.getLong("rentalPeriodOverrideMillis");
+        region.rentalPeriodOverrideMillis = rentalPeriodOverride == 0
+                || rentalPeriodOverride >= dayMillis && rentalPeriodOverride <= 365 * dayMillis
+                ? rentalPeriodOverride
+                : 0;
+        region.activeRentalPeriodMillis = tag.getLong("activeRentalPeriodMillis");
+        if (region.activeRentalPeriodMillis < dayMillis || region.activeRentalPeriodMillis > 365 * dayMillis) {
+            region.activeRentalPeriodMillis = 0;
+        }
+        region.marketplaceRentListed = tag.getBoolean("marketplaceRentListed")
+                && region.rentPriceCents > 0;
+        region.marketplaceRentExpiresAt = region.marketplaceRentListed
+                ? Math.max(0, tag.getLong("marketplaceRentExpiresAt"))
+                : 0;
+        region.taxBasisPoints = tag.contains("taxBasisPoints")
+                ? Math.max(0, Math.min(10_000, tag.getInt("taxBasisPoints")))
+                : 500;
+        region.saleTaxBasisPoints = tag.contains("saleTaxBasisPoints")
+                ? Math.max(0, Math.min(10_000, tag.getInt("saleTaxBasisPoints")))
+                : 1_000;
+        region.marketSaleCommissionBasisPoints = tag.contains("marketSaleCommissionBasisPoints")
+                ? Math.max(0, Math.min(10_000, tag.getInt("marketSaleCommissionBasisPoints")))
+                : 500;
+        region.marketRentCommissionBasisPoints = tag.contains("marketRentCommissionBasisPoints")
+                ? Math.max(0, Math.min(10_000, tag.getInt("marketRentCommissionBasisPoints")))
+                : 300;
         if (tag.hasUUID("tenant")) {
             region.tenant = tag.getUUID("tenant");
+        }
+        if (region.tenant == null) {
+            region.activeRentalPeriodMillis = 0;
+        } else if (region.activeRentalPeriodMillis == 0) {
+            region.activeRentalPeriodMillis = 7L * dayMillis;
         }
         region.nextPaymentAt = Math.max(0, tag.getLong("nextPaymentAt"));
         region.graceDeadlineAt = Math.max(0, tag.getLong("graceDeadlineAt"));
@@ -473,6 +699,21 @@ public final class Region {
         region.rollingBack = tag.getBoolean("rollingBack");
         region.snapshotLimitReached = tag.getBoolean("snapshotLimitReached");
         region.tenantBuildAllowed = tag.getBoolean("tenantBuildAllowed");
+        try {
+            region.saleMode = SaleMode.valueOf(tag.getString("saleMode"));
+        } catch (IllegalArgumentException exception) {
+            region.saleMode = SaleMode.NONE;
+        }
+        region.salePriceCents = Math.max(0, Math.min(1_000_000_000_000L, tag.getLong("salePriceCents")));
+        region.saleListedAt = Math.max(0, tag.getLong("saleListedAt"));
+        region.saleExpiresAt = Math.max(0, tag.getLong("saleExpiresAt"));
+        region.auctionStepMillis = Math.max(0, tag.getLong("auctionStepMillis"));
+        if (tag.hasUUID("auctionBidder")) {
+            region.auctionBidder = tag.getUUID("auctionBidder");
+        }
+        if (region.saleMode == SaleMode.NONE || region.salePriceCents <= 0) {
+            region.clearSaleListing();
+        }
 
         readUuids(tag.getList("rentalApplicants", Tag.TAG_COMPOUND), region.rentalApplicants);
         ListTag snapshotTags = tag.getList("rentalSnapshots", Tag.TAG_COMPOUND);

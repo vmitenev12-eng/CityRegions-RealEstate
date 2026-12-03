@@ -336,6 +336,7 @@ class RegionDataTest {
         assertTrue(data.create(city));
         assertTrue(data.create(property));
         assertTrue(data.setFallbackBalanceCents(tenant, 20_000));
+        assertTrue(property.setMarketplaceRentListed(true, System.currentTimeMillis()));
         assertTrue(data.setRentalTerms(
                 14L * 24 * 60 * 60 * 1_000,
                 2L * 24 * 60 * 60 * 1_000,
@@ -394,6 +395,7 @@ class RegionDataTest {
         property.setRentPriceCents(1_000);
         assertTrue(data.create(city));
         assertTrue(data.create(property));
+        assertTrue(property.setMarketplaceRentListed(true, System.currentTimeMillis()));
         assertTrue(data.applyForRental(property.id(), tenant));
         assertTrue(data.approveRental(property.id(), owner, tenant, 1_000));
 
@@ -401,5 +403,115 @@ class RegionDataTest {
         assertFalse(data.canDelete(city.id()));
         assertEquals(0, data.delete(property.id()));
         assertNotNull(data.region(property.id()));
+    }
+
+    @Test
+    void tradeListingsAndCityTreasurySurviveRoundTripAndBlockDeletion() {
+        UUID owner = UUID.randomUUID();
+        RegionData data = new RegionData();
+        Region city = new Region(
+                "city",
+                Region.Type.CITY,
+                "minecraft:overworld",
+                null,
+                owner,
+                new Cuboid(0, -64, 0, 20, 319, 20)
+        );
+        Region property = new Region(
+                "property",
+                Region.Type.PROPERTY,
+                "minecraft:overworld",
+                "city",
+                owner,
+                new Cuboid(1, 60, 1, 4, 70, 4)
+        );
+        assertTrue(data.create(city));
+        assertTrue(data.create(property));
+        assertTrue(data.creditCityTreasury(city.id(), 12_345));
+        assertFalse(property.beginSaleListing(
+                Region.SaleMode.AUCTION,
+                100_000,
+                1_000,
+                2L * 24 * 60 * 60 * 1_000
+        ));
+        assertTrue(property.beginSaleListing(
+                Region.SaleMode.AUCTION,
+                100_000,
+                1_000,
+                3L * 24 * 60 * 60 * 1_000
+        ));
+        assertFalse(data.canDelete(property.id()));
+        assertFalse(data.canDelete(city.id()));
+
+        RegionData restored = RegionData.load(data.save(new CompoundTag()));
+        Region restoredProperty = restored.region(property.id());
+        assertEquals(12_345, restored.cityTreasuryBalanceCents(city.id()));
+        assertEquals(Region.SaleMode.AUCTION, restoredProperty.saleMode());
+        assertEquals(100_000, restoredProperty.salePriceCents());
+        assertEquals(1_000 + 3L * 24 * 60 * 60 * 1_000, restoredProperty.saleExpiresAt());
+        assertFalse(restored.canDelete(property.id()));
+
+        restoredProperty.clearSaleListing();
+        assertEquals(2, restored.delete(city.id()));
+        assertEquals(0, restored.cityTreasuryBalanceCents(city.id()));
+    }
+
+    @Test
+    void rentalApplicationsRequireAnActiveMarketplaceListing() {
+        UUID owner = UUID.randomUUID();
+        UUID applicant = UUID.randomUUID();
+        RegionData data = new RegionData();
+        Region property = new Region(
+                "property",
+                Region.Type.PROPERTY,
+                "minecraft:overworld",
+                "city",
+                owner,
+                new Cuboid(1, 60, 1, 4, 70, 4)
+        );
+        assertTrue(property.setRentPriceCents(1_000));
+        assertTrue(data.create(property));
+
+        assertFalse(data.applyForRental(property.id(), applicant));
+        assertTrue(property.setMarketplaceRentListed(true, 1_000));
+        assertFalse(data.applyForRental(property.id(), applicant));
+        assertTrue(property.setMarketplaceRentListed(true, System.currentTimeMillis()));
+        assertTrue(data.applyForRental(property.id(), applicant));
+    }
+
+    @Test
+    void saleListingCreatedBeforeRentalRemainsActiveForTheLease() {
+        UUID owner = UUID.randomUUID();
+        UUID tenant = UUID.randomUUID();
+        RegionData data = new RegionData();
+        Region city = new Region(
+                "city",
+                Region.Type.CITY,
+                "minecraft:overworld",
+                null,
+                owner,
+                new Cuboid(0, -64, 0, 20, 319, 20)
+        );
+        Region property = new Region(
+                "property",
+                Region.Type.PROPERTY,
+                "minecraft:overworld",
+                "city",
+                owner,
+                new Cuboid(1, 60, 1, 4, 70, 4)
+        );
+        assertTrue(property.setRentPriceCents(1_000));
+        assertTrue(data.create(city));
+        assertTrue(data.create(property));
+        long now = System.currentTimeMillis();
+        assertTrue(property.beginSaleListing(Region.SaleMode.LOCAL_DIRECT, 100_000, now, 0));
+        assertTrue(property.setMarketplaceRentListed(true, now));
+        assertTrue(data.applyForRental(property.id(), tenant));
+        assertTrue(data.approveRental(property.id(), owner, tenant, now));
+
+        assertEquals(tenant, property.tenant());
+        assertFalse(property.marketplaceRentListed());
+        assertEquals(Region.SaleMode.LOCAL_DIRECT, property.saleMode());
+        assertFalse(property.beginSaleListing(Region.SaleMode.AUCTION, 100_000, now, 3L * 24 * 60 * 60 * 1_000));
     }
 }

@@ -56,11 +56,11 @@ public final class RentalService {
         if (city == null || city.type() != Region.Type.CITY || city.isBlacklisted(applicantId)) {
             return false;
         }
-        if (!collectPeriod(owner.serverLevel(), data, property, applicantId)) {
+        if (!collectPeriod(owner.serverLevel(), data, property, applicantId, property.marketplaceRentListed())) {
             return false;
         }
         if (!data.approveRental(propertyId, owner.getUUID(), applicantId, System.currentTimeMillis())) {
-            refundPeriod(owner.serverLevel(), data, property, applicantId);
+            refundPeriod(owner.serverLevel(), data, property, applicantId, property.marketplaceRentListed());
             return false;
         }
         notify(owner.serverLevel(), applicantId,
@@ -122,8 +122,8 @@ public final class RentalService {
                     continue;
                 }
             }
-            if (collectPeriod(level, data, property, tenant)) {
-                property.markPaymentReceived(property.nextPaymentAt() + data.rentPeriodMillis());
+            if (collectPeriod(level, data, property, tenant, false)) {
+                property.markPaymentReceived(property.nextPaymentAt() + property.activeRentalPeriodMillis());
                 data.setDirty();
                 notify(level, tenant,
                         Component.translatable("economy.cityregions_realestate.rent_paid", property.id()));
@@ -150,7 +150,8 @@ public final class RentalService {
             ServerLevel level,
             RegionData data,
             Region property,
-            UUID tenant
+            UUID tenant,
+            boolean marketplaceCommission
     ) {
         long rent = property.rentPriceCents();
         if (rent <= 0) {
@@ -160,35 +161,61 @@ public final class RentalService {
         if (city == null || city.type() != Region.Type.CITY) {
             return false;
         }
-        long tax = (rent * city.taxBasisPoints() + 5_000) / 10_000;
+        long rentTax = (rent * city.taxBasisPoints() + 5_000) / 10_000;
+        long marketFee = marketplaceCommission
+                ? (rent * city.marketRentCommissionBasisPoints() + 5_000) / 10_000
+                : 0;
+        long tax = Math.addExact(rentTax, marketFee);
+        if (tax > 0 && !data.canCreditCityTreasury(city.id(), tax)) {
+            return false;
+        }
         Map<UUID, Long> changes = new HashMap<>();
         changes.merge(tenant, -rent, Math::addExact);
         changes.merge(property.owner(), rent - tax, Math::addExact);
-        if (tax > 0) {
-            changes.merge(city.owner(), tax, Math::addExact);
+        if (!EconomyService.applyDeltas(level, changes)) {
+            return false;
         }
-        return EconomyService.applyDeltas(level, changes);
+        if (tax > 0 && !data.creditCityTreasury(city.id(), tax)) {
+            Map<UUID, Long> reversal = new HashMap<>();
+            changes.forEach((player, delta) -> reversal.put(player, Math.negateExact(delta)));
+            if (!EconomyService.applyDeltas(level, reversal)) {
+                throw new IllegalStateException("Could not reverse a failed rental transaction");
+            }
+            return false;
+        }
+        return true;
     }
 
     private static void refundPeriod(
             ServerLevel level,
             RegionData data,
             Region property,
-            UUID tenant
+            UUID tenant,
+            boolean marketplaceCommission
     ) {
         long rent = property.rentPriceCents();
         Region city = data.region(property.parentCityId());
         if (rent <= 0 || city == null) {
             return;
         }
-        long tax = (rent * city.taxBasisPoints() + 5_000) / 10_000;
+        long rentTax = (rent * city.taxBasisPoints() + 5_000) / 10_000;
+        long marketFee = marketplaceCommission
+                ? (rent * city.marketRentCommissionBasisPoints() + 5_000) / 10_000
+                : 0;
+        long tax = Math.addExact(rentTax, marketFee);
         Map<UUID, Long> changes = new HashMap<>();
         changes.merge(tenant, rent, Math::addExact);
         changes.merge(property.owner(), -(rent - tax), Math::addExact);
-        if (tax > 0) {
-            changes.merge(city.owner(), -tax, Math::addExact);
+        if (tax > 0 && !data.canWithdrawCityTreasury(city.id(), city.owner(), tax)) {
+            throw new IllegalStateException("Could not reverse a rental tax transfer");
+        }
+        if (tax > 0 && !data.withdrawCityTreasury(city.id(), city.owner(), tax)) {
+            throw new IllegalStateException("Could not reverse a rental tax transfer");
         }
         if (!EconomyService.applyDeltas(level, changes)) {
+            if (tax > 0 && !data.creditCityTreasury(city.id(), tax)) {
+                throw new IllegalStateException("Could not restore a rental tax transfer");
+            }
             throw new IllegalStateException("Could not refund a failed rental payment");
         }
     }

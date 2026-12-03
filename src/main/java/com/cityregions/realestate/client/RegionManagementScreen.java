@@ -399,20 +399,24 @@ public final class RegionManagementScreen extends Screen {
 
     private void addFooter() {
         int gap = 4;
-        int buttonWidth = (panelWidth - 24 - gap * 2) / 3;
+        int buttonWidth = (panelWidth - 24 - gap * 3) / 4;
         int y = top + panelHeight - 26;
         addRenderableWidget(Button.builder(
                 Component.translatable("gui.cityregions_realestate.wand_short"),
                 button -> RegionNetwork.requestWand()
         ).bounds(left + 8, y, buttonWidth, 20).build());
         addRenderableWidget(Button.builder(
+                Component.translatable("economy.cityregions_realestate.marketplace"),
+                button -> RegionNetwork.requestOpenRental("")
+        ).bounds(left + 8 + buttonWidth + gap, y, buttonWidth, 20).build());
+        addRenderableWidget(Button.builder(
                 Component.translatable("gui.cityregions_realestate.refresh"),
                 button -> RegionNetwork.requestRefresh(selectedId)
-        ).bounds(left + 8 + buttonWidth + gap, y, buttonWidth, 20).build());
+        ).bounds(left + 8 + (buttonWidth + gap) * 2, y, buttonWidth, 20).build());
         addRenderableWidget(Button.builder(
                 Component.translatable("gui.cityregions_realestate.close"),
                 button -> onClose()
-        ).bounds(left + 8 + (buttonWidth + gap) * 2, y, buttonWidth, 20).build());
+        ).bounds(left + 8 + (buttonWidth + gap) * 3, y, buttonWidth, 20).build());
     }
 
     private void selectCity(RegionInfo city) {

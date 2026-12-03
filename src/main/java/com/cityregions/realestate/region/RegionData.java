@@ -36,6 +36,7 @@ public final class RegionData extends SavedData {
     private final Map<UUID, BlockPos[]> selections = new HashMap<>();
     private final Map<UUID, Integer> playerLevels = new HashMap<>();
     private final Map<UUID, Long> fallbackBalances = new HashMap<>();
+    private final Map<String, Long> cityTreasuries = new HashMap<>();
     private final Set<String> normalizedCityDimensions = new HashSet<>();
     private final List<Region> activeRentalRegions = new ArrayList<>();
     private long rentPeriodMillis = DEFAULT_RENT_PERIOD_MILLIS;
@@ -130,6 +131,19 @@ public final class RegionData extends SavedData {
         return graceMillis;
     }
 
+    public long rentalPeriodFor(Region property) {
+        if (property.rentalPeriodOverrideMillis() > 0) {
+            return property.rentalPeriodOverrideMillis();
+        }
+        if (property.type() == Region.Type.CITY) {
+            return rentPeriodMillis;
+        }
+        Region city = regions.get(property.parentCityId());
+        return city != null && city.type() == Region.Type.CITY && city.rentalPeriodOverrideMillis() > 0
+                ? city.rentalPeriodOverrideMillis()
+                : rentPeriodMillis;
+    }
+
     public boolean setRentalTerms(long periodMillis, long warningMillis, long graceMillis) {
         long day = 24L * 60 * 60 * 1_000;
         if (periodMillis < day || periodMillis > 365 * day
@@ -157,10 +171,57 @@ public final class RegionData extends SavedData {
         return true;
     }
 
+    public long cityTreasuryBalanceCents(String cityId) {
+        return cityTreasuries.getOrDefault(cityId, 0L);
+    }
+
+    public boolean canCreditCityTreasury(String cityId, long amountCents) {
+        if (amountCents < 0 || !isCity(cityId)) {
+            return false;
+        }
+        try {
+            return Math.addExact(cityTreasuryBalanceCents(cityId), amountCents)
+                    <= 9_000_000_000_000_000L;
+        } catch (ArithmeticException exception) {
+            return false;
+        }
+    }
+
+    public boolean creditCityTreasury(String cityId, long amountCents) {
+        if (!canCreditCityTreasury(cityId, amountCents)) {
+            return false;
+        }
+        cityTreasuries.put(cityId, cityTreasuryBalanceCents(cityId) + amountCents);
+        setDirty();
+        return true;
+    }
+
+    public boolean canWithdrawCityTreasury(String cityId, UUID owner, long amountCents) {
+        Region city = regions.get(cityId);
+        return city != null && city.type() == Region.Type.CITY && city.owner().equals(owner)
+                && amountCents > 0 && cityTreasuryBalanceCents(cityId) >= amountCents;
+    }
+
+    public boolean withdrawCityTreasury(String cityId, UUID owner, long amountCents) {
+        if (!canWithdrawCityTreasury(cityId, owner, amountCents)) {
+            return false;
+        }
+        cityTreasuries.put(cityId, cityTreasuryBalanceCents(cityId) - amountCents);
+        setDirty();
+        return true;
+    }
+
+    private boolean isCity(String cityId) {
+        Region city = regions.get(cityId);
+        return city != null && city.type() == Region.Type.CITY;
+    }
+
     public boolean applyForRental(String propertyId, UUID player) {
         Region property = regions.get(propertyId);
         if (property == null || property.type() != Region.Type.PROPERTY
                 || property.rentPriceCents() <= 0 || property.rollingBack()
+                || !property.marketplaceRentListed()
+                || System.currentTimeMillis() >= property.marketplaceRentExpiresAt()
                 || property.tenant() != null || property.owner().equals(player)) {
             return false;
         }
@@ -179,7 +240,8 @@ public final class RegionData extends SavedData {
                 || property.tenant() != null || property.rollingBack()) {
             return false;
         }
-        if (!property.startRental(applicant, nowMillis + rentPeriodMillis)) {
+        long periodMillis = rentalPeriodFor(property);
+        if (!property.startRental(applicant, nowMillis + periodMillis, periodMillis)) {
             return false;
         }
         activeRentalRegions.add(property);
@@ -312,6 +374,7 @@ public final class RegionData extends SavedData {
         Region region = regions.remove(id);
         int deletedCount = 1;
         if (region.type() == Region.Type.CITY) {
+            cityTreasuries.remove(id);
             int before = regions.size();
             regions.values().removeIf(candidate -> candidate.type() == Region.Type.PROPERTY
                     && id.equals(candidate.parentCityId()));
@@ -324,6 +387,7 @@ public final class RegionData extends SavedData {
     public boolean canDelete(String id) {
         Region region = regions.get(id);
         if (region == null || region.tenant() != null || region.rollingBack()
+                || region.saleMode() != Region.SaleMode.NONE
                 || region.rentalSnapshotCount() > 0) {
             return false;
         }
@@ -332,6 +396,7 @@ public final class RegionData extends SavedData {
                 .filter(candidate -> id.equals(candidate.parentCityId()))
                 .noneMatch(candidate -> candidate.tenant() != null
                         || candidate.rollingBack()
+                        || candidate.saleMode() != Region.SaleMode.NONE
                         || candidate.rentalSnapshotCount() > 0);
     }
 
@@ -432,6 +497,14 @@ public final class RegionData extends SavedData {
             balanceTags.add(entry);
         });
         tag.put("fallbackBalances", balanceTags);
+        ListTag treasuryTags = new ListTag();
+        cityTreasuries.forEach((cityId, balance) -> {
+            CompoundTag entry = new CompoundTag();
+            entry.putString("cityId", cityId);
+            entry.putLong("balanceCents", balance);
+            treasuryTags.add(entry);
+        });
+        tag.put("cityTreasuries", treasuryTags);
         tag.putLong("rentPeriodMillis", rentPeriodMillis);
         tag.putLong("warningMillis", warningMillis);
         tag.putLong("graceMillis", graceMillis);
@@ -469,6 +542,15 @@ public final class RegionData extends SavedData {
             long balance = entry.getLong("balanceCents");
             if (balance >= 0) {
                 data.fallbackBalances.put(entry.getUUID("player"), balance);
+            }
+        }
+        ListTag treasuryTags = tag.getList("cityTreasuries", Tag.TAG_COMPOUND);
+        for (int i = 0; i < treasuryTags.size(); i++) {
+            CompoundTag entry = treasuryTags.getCompound(i);
+            String cityId = entry.getString("cityId");
+            long balance = entry.getLong("balanceCents");
+            if (balance >= 0 && balance <= 9_000_000_000_000_000L && data.isCity(cityId)) {
+                data.cityTreasuries.put(cityId, balance);
             }
         }
         data.rentPeriodMillis = tag.contains("rentPeriodMillis")
