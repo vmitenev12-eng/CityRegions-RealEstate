@@ -1,0 +1,32 @@
+package com.cityregions.realestate.item;
+
+import com.cityregions.realestate.permission.PermissionLevels;
+import com.cityregions.realestate.region.RegionData;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.context.UseOnContext;
+
+public class OperatorAxeItem extends Item {
+    public OperatorAxeItem(Properties properties) {
+        super(properties);
+    }
+
+    @Override
+    public InteractionResult useOn(UseOnContext context) {
+        if (!(context.getPlayer() instanceof ServerPlayer player) || PermissionLevels.effectiveLevel(player) < 3) {
+            return InteractionResult.PASS;
+        }
+
+        BlockPos target = context.getClickedPos().relative(context.getClickedFace());
+        RegionData data = RegionData.get(player.serverLevel());
+        boolean first = data.setSelectionPoint(player.getUUID(), target);
+        player.displayClientMessage(
+                Component.literal((first ? "Точка 1: " : "Точка 2: ") + target.toShortString()),
+                true
+        );
+        return InteractionResult.SUCCESS;
+    }
+}

@@ -1,0 +1,323 @@
+package com.cityregions.realestate.command;
+
+import com.cityregions.realestate.item.ModItems;
+import com.cityregions.realestate.permission.PermissionLevels;
+import com.cityregions.realestate.region.Cuboid;
+import com.cityregions.realestate.region.Region;
+import com.cityregions.realestate.region.RegionData;
+import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.BoolArgumentType;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.arguments.StringArgumentType;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
+import net.minecraft.commands.arguments.GameProfileArgument;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.ItemStack;
+
+import java.util.Collection;
+
+public final class RegionCommands {
+    private RegionCommands() {
+    }
+
+    public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
+        dispatcher.register(Commands.literal("cregion")
+                .then(Commands.literal("wand")
+                        .requires(PermissionLevels::canManageRegions)
+                        .executes(context -> giveWand(context.getSource().getPlayerOrException())))
+                .then(Commands.literal("city")
+                        .then(Commands.literal("create")
+                                .requires(PermissionLevels::canManageRegions)
+                                .then(Commands.argument("id", StringArgumentType.word())
+                                        .executes(context -> createCity(
+                                                context.getSource(),
+                                                StringArgumentType.getString(context, "id")
+                                        )))))
+                .then(Commands.literal("property")
+                        .then(Commands.literal("create")
+                                .requires(PermissionLevels::canManageRegions)
+                                .then(Commands.argument("id", StringArgumentType.word())
+                                        .then(Commands.argument("city", StringArgumentType.word())
+                                                .executes(context -> createProperty(
+                                                        context.getSource(),
+                                                        StringArgumentType.getString(context, "id"),
+                                                        StringArgumentType.getString(context, "city")
+                                                ))))))
+                .then(Commands.literal("merge")
+                        .requires(PermissionLevels::canManageRegions)
+                        .then(Commands.argument("id", StringArgumentType.word())
+                                .executes(context -> merge(
+                                        context.getSource(),
+                                        StringArgumentType.getString(context, "id")
+                                ))))
+                .then(Commands.literal("flag")
+                        .requires(PermissionLevels::canManageRegions)
+                        .then(Commands.argument("id", StringArgumentType.word())
+                                .then(Commands.argument("flag", StringArgumentType.word())
+                                        .then(Commands.argument("value", BoolArgumentType.bool())
+                                                .executes(context -> setFlag(
+                                                        context.getSource(),
+                                                        StringArgumentType.getString(context, "id"),
+                                                        StringArgumentType.getString(context, "flag"),
+                                                        BoolArgumentType.getBool(context, "value")
+                                                ))))))
+                .then(Commands.literal("trust")
+                        .requires(PermissionLevels::canManageRegions)
+                        .then(Commands.argument("id", StringArgumentType.word())
+                                .then(Commands.argument("player", GameProfileArgument.gameProfile())
+                                        .executes(context -> setPlayerRegionAccess(
+                                                context.getSource(),
+                                                StringArgumentType.getString(context, "id"),
+                                                GameProfileArgument.getGameProfiles(context, "player"),
+                                                true
+                                        )))))
+                .then(Commands.literal("blacklist")
+                        .requires(PermissionLevels::canManageRegions)
+                        .then(Commands.argument("id", StringArgumentType.word())
+                                .then(Commands.argument("player", GameProfileArgument.gameProfile())
+                                        .executes(context -> setPlayerBlacklist(
+                                                context.getSource(),
+                                                StringArgumentType.getString(context, "id"),
+                                                GameProfileArgument.getGameProfiles(context, "player"),
+                                                true
+                                        )))))
+                .then(Commands.literal("unblacklist")
+                        .requires(PermissionLevels::canManageRegions)
+                        .then(Commands.argument("id", StringArgumentType.word())
+                                .then(Commands.argument("player", GameProfileArgument.gameProfile())
+                                        .executes(context -> setPlayerBlacklist(
+                                                context.getSource(),
+                                                StringArgumentType.getString(context, "id"),
+                                                GameProfileArgument.getGameProfiles(context, "player"),
+                                                false
+                                        )))))
+                .then(Commands.literal("untrust")
+                        .requires(PermissionLevels::canManageRegions)
+                        .then(Commands.argument("id", StringArgumentType.word())
+                                .then(Commands.argument("player", GameProfileArgument.gameProfile())
+                                        .executes(context -> setPlayerRegionAccess(
+                                                context.getSource(),
+                                                StringArgumentType.getString(context, "id"),
+                                                GameProfileArgument.getGameProfiles(context, "player"),
+                                                false
+                                        )))))
+                .then(Commands.literal("rank")
+                        .requires(source -> source.hasPermission(2))
+                        .then(Commands.argument("player", GameProfileArgument.gameProfile())
+                                .then(Commands.argument("level", IntegerArgumentType.integer(1, 4))
+                                        .executes(context -> setRank(
+                                                context.getSource(),
+                                                GameProfileArgument.getGameProfiles(context, "player"),
+                                                IntegerArgumentType.getInteger(context, "level")
+                                        ))))));
+        dispatcher.register(Commands.literal("cregion")
+                .then(Commands.literal("owner")
+                        .requires(PermissionLevels::canManageRegions)
+                        .then(Commands.argument("id", StringArgumentType.word())
+                                .then(Commands.argument("player", GameProfileArgument.gameProfile())
+                                        .executes(context -> setOwner(
+                                                context.getSource(),
+                                                StringArgumentType.getString(context, "id"),
+                                                GameProfileArgument.getGameProfiles(context, "player")
+                                        ))))));
+    }
+
+    private static int giveWand(ServerPlayer player) {
+        ItemStack wand = new ItemStack(ModItems.OPERATOR_AXE.get());
+        if (!player.getInventory().add(wand)) {
+            player.drop(wand, false);
+        }
+        player.sendSystemMessage(Component.literal("Топор оператора выдан: ПКМ по блоку задает точку выделения."));
+        return 1;
+    }
+
+    private static int createCity(CommandSourceStack source, String id) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        ServerPlayer player = source.getPlayerOrException();
+        Cuboid selection = selection(source, player);
+        if (selection == null) {
+            return 0;
+        }
+        Cuboid city = new Cuboid(selection.minX(), -64, selection.minZ(), selection.maxX(), 320, selection.maxZ());
+        Region region = new Region(id, Region.Type.CITY, player.level().dimension().location().toString(), null, player.getUUID(), city);
+        if (!RegionData.get(player.serverLevel()).create(region)) {
+            source.sendFailure(Component.literal("Регион с таким ID уже существует."));
+            return 0;
+        }
+        source.sendSuccess(() -> Component.literal("Город создан: " + id), true);
+        return 1;
+    }
+
+    private static int createProperty(CommandSourceStack source, String id, String cityId) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        ServerPlayer player = source.getPlayerOrException();
+        RegionData data = RegionData.get(player.serverLevel());
+        Region city = data.region(cityId);
+        if (city == null || city.type() != Region.Type.CITY
+                || !city.dimension().equals(player.level().dimension().location().toString())) {
+            source.sendFailure(Component.literal("Город не найден в этом измерении."));
+            return 0;
+        }
+        Cuboid selection = selection(source, player);
+        if (selection == null) {
+            return 0;
+        }
+        boolean contained = false;
+        for (Cuboid zone : city.zones()) {
+            if (zone.contains(selection)) {
+                contained = true;
+                break;
+            }
+        }
+        if (!contained) {
+            source.sendFailure(Component.literal("Квартира должна целиком находиться в одном кубе города."));
+            return 0;
+        }
+        Region property = new Region(
+                id,
+                Region.Type.PROPERTY,
+                city.dimension(),
+                cityId,
+                player.getUUID(),
+                selection
+        );
+        if (!data.create(property)) {
+            source.sendFailure(Component.literal("Регион с таким ID уже существует."));
+            return 0;
+        }
+        source.sendSuccess(() -> Component.literal("Объект недвижимости создан: " + id), true);
+        return 1;
+    }
+
+    private static int merge(CommandSourceStack source, String id) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        ServerPlayer player = source.getPlayerOrException();
+        Cuboid selected = selection(source, player);
+        if (selected == null) {
+            return 0;
+        }
+        Cuboid areaToMerge = selected;
+        Region region = RegionData.get(player.serverLevel()).region(id);
+        if (region == null || !region.dimension().equals(player.level().dimension().location().toString())) {
+            source.sendFailure(Component.literal("Регион не найден в этом измерении."));
+            return 0;
+        }
+        if (region.type() == Region.Type.CITY) {
+            areaToMerge = new Cuboid(selected.minX(), -64, selected.minZ(), selected.maxX(), 320, selected.maxZ());
+        } else {
+            Region city = RegionData.get(player.serverLevel()).region(region.parentCityId());
+            boolean contained = false;
+            if (city != null) {
+                for (Cuboid zone : city.zones()) {
+                    if (zone.contains(areaToMerge)) {
+                        contained = true;
+                        break;
+                    }
+                }
+            }
+            if (!contained) {
+                source.sendFailure(Component.literal("Выделение должно находиться внутри одного куба города."));
+                return 0;
+            }
+        }
+        if (!RegionData.get(player.serverLevel()).merge(id, areaToMerge)) {
+            source.sendFailure(Component.literal("Не удалось добавить зону к региону."));
+            return 0;
+        }
+        source.sendSuccess(() -> Component.literal("Зона добавлена в регион " + id), true);
+        return 1;
+    }
+
+    private static int setFlag(CommandSourceStack source, String id, String name, boolean value) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        ServerPlayer player = source.getPlayerOrException();
+        Region region = RegionData.get(player.serverLevel()).region(id);
+        Region.Flag flag;
+        try {
+            flag = Region.Flag.valueOf(name.toUpperCase(java.util.Locale.ROOT));
+        } catch (IllegalArgumentException exception) {
+            source.sendFailure(Component.literal("Неизвестный флаг. Доступны: BUILD, INTERACT, CONTAINERS, USE_BEDS, PVP, HARM_PASSIVE."));
+            return 0;
+        }
+        if (region == null) {
+            source.sendFailure(Component.literal("Регион не найден."));
+            return 0;
+        }
+        region.setFlag(flag, value);
+        RegionData.get(player.serverLevel()).setDirty();
+        source.sendSuccess(() -> Component.literal("Флаг " + flag + " региона " + id + " = " + value), true);
+        return 1;
+    }
+
+    private static int setPlayerRegionAccess(CommandSourceStack source, String id, Collection<com.mojang.authlib.GameProfile> profiles, boolean add)
+            throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        ServerPlayer player = source.getPlayerOrException();
+        Region region = RegionData.get(player.serverLevel()).region(id);
+        if (region == null) {
+            source.sendFailure(Component.literal("Регион не найден."));
+            return 0;
+        }
+        for (com.mojang.authlib.GameProfile profile : profiles) {
+            if (add) {
+                region.addMember(profile.getId());
+            } else {
+                region.removeMember(profile.getId());
+            }
+        }
+        RegionData.get(player.serverLevel()).setDirty();
+        source.sendSuccess(() -> Component.literal("Список доступа региона обновлен."), true);
+        return 1;
+    }
+
+    private static int setPlayerBlacklist(CommandSourceStack source, String id, Collection<com.mojang.authlib.GameProfile> profiles, boolean add)
+            throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        ServerPlayer player = source.getPlayerOrException();
+        Region region = RegionData.get(player.serverLevel()).region(id);
+        if (region == null) {
+            source.sendFailure(Component.literal("Регион не найден."));
+            return 0;
+        }
+        for (com.mojang.authlib.GameProfile profile : profiles) {
+            region.setBlacklisted(profile.getId(), add);
+        }
+        RegionData.get(player.serverLevel()).setDirty();
+        source.sendSuccess(() -> Component.literal("Черный список региона обновлен."), true);
+        return 1;
+    }
+
+    private static int setOwner(CommandSourceStack source, String id, Collection<com.mojang.authlib.GameProfile> profiles)
+            throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        ServerPlayer player = source.getPlayerOrException();
+        Region region = RegionData.get(player.serverLevel()).region(id);
+        if (region == null || region.type() != Region.Type.PROPERTY || profiles.size() != 1) {
+            source.sendFailure(Component.literal("Укажите один существующий регион недвижимости и одного игрока."));
+            return 0;
+        }
+        region.setOwner(profiles.iterator().next().getId());
+        RegionData.get(player.serverLevel()).setDirty();
+        source.sendSuccess(() -> Component.literal("Владелец объекта обновлен."), true);
+        return 1;
+    }
+
+    private static int setRank(CommandSourceStack source, Collection<com.mojang.authlib.GameProfile> profiles, int level)
+            throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        if (level == 4 && source.getEntity() != null) {
+            source.sendFailure(Component.literal("Уровень оператора можно назначить только из консоли сервера."));
+            return 0;
+        }
+        RegionData data = RegionData.get(source.getLevel());
+        for (com.mojang.authlib.GameProfile profile : profiles) {
+            data.setPlayerLevel(profile.getId(), level);
+        }
+        source.sendSuccess(() -> Component.literal("Уровень прав обновлен: " + level), true);
+        return 1;
+    }
+
+    private static Cuboid selection(CommandSourceStack source, ServerPlayer player) {
+        Cuboid selected = RegionData.get(player.serverLevel()).selection(player.getUUID());
+        if (selected == null) {
+            source.sendFailure(Component.literal("Сначала выделите две точки топориком оператора."));
+            return null;
+        }
+        return selected;
+    }
+}

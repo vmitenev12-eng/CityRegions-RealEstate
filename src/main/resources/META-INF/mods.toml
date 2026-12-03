@@ -1,0 +1,26 @@
+modLoader="javafml"
+loaderVersion="[47,)"
+license="All Rights Reserved"
+
+[[mods]]
+modId="cityregions_realestate"
+version="${file.jarVersion}"
+displayName="CityRegions & RealEstate"
+authors="vmitenev12-eng"
+description='''
+Server-side city and property regions with player permissions and protection flags.
+'''
+
+[[dependencies.cityregions_realestate]]
+modId="forge"
+mandatory=true
+versionRange="[47.4.2,)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.cityregions_realestate]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.20.1,1.21)"
+ordering="NONE"
+side="BOTH"
