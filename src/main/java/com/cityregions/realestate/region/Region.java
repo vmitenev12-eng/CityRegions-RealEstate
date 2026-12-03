@@ -131,6 +131,10 @@ public final class Region {
         flags.put(flag, value);
     }
 
+    public void clearFlag(Flag flag) {
+        flags.remove(flag);
+    }
+
     public CompoundTag save() {
         CompoundTag tag = new CompoundTag();
         tag.putString("id", id);

@@ -41,6 +41,8 @@ class RegionDataTest {
         region.addMember(member);
         region.setBlacklisted(blocked, true);
         region.setFlag(Region.Flag.BUILD, false);
+        region.setFlag(Region.Flag.INTERACT, true);
+        region.clearFlag(Region.Flag.INTERACT);
         assertTrue(data.create(region));
         assertFalse(data.create(region));
         data.setSelectionPoint(selector, new BlockPos(1, 2, 3));
@@ -55,6 +57,7 @@ class RegionDataTest {
         assertTrue(restoredRegion.isMember(member));
         assertTrue(restoredRegion.isBlacklisted(blocked));
         assertFalse(restoredRegion.flag(Region.Flag.BUILD));
+        assertNull(restoredRegion.flag(Region.Flag.INTERACT));
         assertEquals(new Cuboid(1, 2, 3, 8, 9, 10), restored.selection(selector));
         assertEquals(1, restored.playerLevel(member));
         assertNull(restored.selection(UUID.randomUUID()));

@@ -2,6 +2,7 @@ package com.cityregions.realestate;
 
 import com.cityregions.realestate.command.RegionCommands;
 import com.cityregions.realestate.item.ModItems;
+import com.cityregions.realestate.network.RegionNetwork;
 import com.cityregions.realestate.permission.PermissionLevels;
 import com.cityregions.realestate.region.RegionEvents;
 import net.minecraftforge.common.MinecraftForge;
@@ -17,6 +18,7 @@ public class CityRegionsMod {
     public CityRegionsMod() {
         IEventBus modBus = FMLJavaModLoadingContext.get().getModEventBus();
         ModItems.ITEMS.register(modBus);
+        RegionNetwork.register();
         MinecraftForge.EVENT_BUS.register(new RegionEvents());
         MinecraftForge.EVENT_BUS.register(new PermissionLevels());
         MinecraftForge.EVENT_BUS.addListener(this::registerCommands);

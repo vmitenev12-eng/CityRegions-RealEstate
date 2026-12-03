@@ -1,0 +1,261 @@
+package com.cityregions.realestate.network;
+
+import com.cityregions.realestate.CityRegionsMod;
+import com.cityregions.realestate.command.RegionCommands;
+import com.cityregions.realestate.permission.PermissionLevels;
+import com.cityregions.realestate.region.Region;
+import com.cityregions.realestate.region.RegionData;
+import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraftforge.api.distmarker.Dist;
+import net.minecraftforge.fml.DistExecutor;
+import net.minecraftforge.network.NetworkDirection;
+import net.minecraftforge.network.NetworkEvent;
+import net.minecraftforge.network.NetworkRegistry;
+import net.minecraftforge.network.PacketDistributor;
+import net.minecraftforge.network.simple.SimpleChannel;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Supplier;
+
+public final class RegionNetwork {
+    private static final String PROTOCOL_VERSION = "1";
+    private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
+            new ResourceLocation(CityRegionsMod.MOD_ID, "main"),
+            () -> PROTOCOL_VERSION,
+            PROTOCOL_VERSION::equals,
+            PROTOCOL_VERSION::equals
+    );
+    private static int packetId;
+
+    private RegionNetwork() {
+    }
+
+    public static void register() {
+        CHANNEL.messageBuilder(GuiActionPacket.class, packetId++, NetworkDirection.PLAY_TO_SERVER)
+                .encoder(GuiActionPacket::encode)
+                .decoder(GuiActionPacket::new)
+                .consumerMainThread(GuiActionPacket::handle)
+                .add();
+        CHANNEL.messageBuilder(RegionSnapshotPacket.class, packetId++, NetworkDirection.PLAY_TO_CLIENT)
+                .encoder(RegionSnapshotPacket::encode)
+                .decoder(RegionSnapshotPacket::new)
+                .consumerMainThread(RegionSnapshotPacket::handle)
+                .add();
+    }
+
+    public static void openFor(ServerPlayer player) {
+        sendSnapshot(player, "");
+    }
+
+    public static void requestRefresh(String selectedId) {
+        CHANNEL.sendToServer(new GuiActionPacket(GuiAction.REFRESH, selectedId, -1, 0));
+    }
+
+    public static void requestFlagChange(String regionId, Region.Flag flag, int value) {
+        CHANNEL.sendToServer(new GuiActionPacket(GuiAction.SET_FLAG, regionId, flag.ordinal(), value));
+    }
+
+    public static void requestWand() {
+        CHANNEL.sendToServer(new GuiActionPacket(GuiAction.GIVE_WAND, "", -1, 0));
+    }
+
+    private static void sendSnapshot(ServerPlayer player, String selectedId) {
+        List<RegionInfo> regions = RegionData.get(player.serverLevel()).regions().stream()
+                .map(RegionInfo::from)
+                .toList();
+        CHANNEL.send(
+                PacketDistributor.PLAYER.with(() -> player),
+                new RegionSnapshotPacket(regions, selectedId)
+        );
+    }
+
+    private enum GuiAction {
+        REFRESH,
+        SET_FLAG,
+        GIVE_WAND
+    }
+
+    private static final class GuiActionPacket {
+        private final GuiAction action;
+        private final String regionId;
+        private final int flagOrdinal;
+        private final int flagValue;
+
+        private GuiActionPacket(GuiAction action, String regionId, int flagOrdinal, int flagValue) {
+            this.action = action;
+            this.regionId = regionId;
+            this.flagOrdinal = flagOrdinal;
+            this.flagValue = flagValue;
+        }
+
+        private GuiActionPacket(FriendlyByteBuf buffer) {
+            int actionOrdinal = buffer.readUnsignedByte();
+            if (actionOrdinal >= GuiAction.values().length) {
+                throw new IllegalArgumentException("Unknown GUI action " + actionOrdinal);
+            }
+            action = GuiAction.values()[actionOrdinal];
+            regionId = buffer.readUtf();
+            flagOrdinal = buffer.readByte();
+            flagValue = buffer.readUnsignedByte();
+            if (flagValue > 2) {
+                throw new IllegalArgumentException("Invalid flag value " + flagValue);
+            }
+        }
+
+        private void encode(FriendlyByteBuf buffer) {
+            buffer.writeByte(action.ordinal());
+            buffer.writeUtf(regionId);
+            buffer.writeByte(flagOrdinal);
+            buffer.writeByte(flagValue);
+        }
+
+        private void handle(Supplier<NetworkEvent.Context> contextSupplier) {
+            NetworkEvent.Context context = contextSupplier.get();
+            ServerPlayer player = context.getSender();
+            if (player != null) {
+                context.enqueueWork(() -> handleFor(player));
+            }
+            context.setPacketHandled(true);
+        }
+
+        private void handleFor(ServerPlayer player) {
+            if (!PermissionLevels.canManageRegions(player.createCommandSourceStack())) {
+                player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.permission_denied"));
+                return;
+            }
+
+            switch (action) {
+                case REFRESH -> sendSnapshot(player, regionId);
+                case GIVE_WAND -> {
+                    RegionCommands.giveWand(player);
+                    sendSnapshot(player, regionId);
+                }
+                case SET_FLAG -> setFlag(player);
+            }
+        }
+
+        private void setFlag(ServerPlayer player) {
+            Region.Flag[] flags = Region.Flag.values();
+            if (flagOrdinal < 0 || flagOrdinal >= flags.length) {
+                player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.invalid_request"));
+                return;
+            }
+
+            Region region = RegionData.get(player.serverLevel()).region(regionId);
+            if (region == null) {
+                player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.region_missing"));
+                sendSnapshot(player, "");
+                return;
+            }
+            if (flagValue == 2) {
+                region.clearFlag(flags[flagOrdinal]);
+            } else {
+                region.setFlag(flags[flagOrdinal], flagValue == 1);
+            }
+            RegionData.get(player.serverLevel()).setDirty();
+            sendSnapshot(player, regionId);
+        }
+    }
+
+    private static final class RegionSnapshotPacket {
+        private final List<RegionInfo> regions;
+        private final String selectedId;
+
+        private RegionSnapshotPacket(List<RegionInfo> regions, String selectedId) {
+            this.regions = List.copyOf(regions);
+            this.selectedId = selectedId;
+        }
+
+        private RegionSnapshotPacket(FriendlyByteBuf buffer) {
+            int count = buffer.readVarInt();
+            if (count < 0 || count > 100_000) {
+                throw new IllegalArgumentException("Invalid region count " + count);
+            }
+            List<RegionInfo> decoded = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                decoded.add(RegionInfo.decode(buffer));
+            }
+            regions = List.copyOf(decoded);
+            selectedId = buffer.readUtf();
+        }
+
+        private void encode(FriendlyByteBuf buffer) {
+            buffer.writeVarInt(regions.size());
+            regions.forEach(region -> region.encode(buffer));
+            buffer.writeUtf(selectedId);
+        }
+
+        private void handle(Supplier<NetworkEvent.Context> contextSupplier) {
+            NetworkEvent.Context context = contextSupplier.get();
+            context.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(
+                    Dist.CLIENT,
+                    () -> () -> com.cityregions.realestate.client.RegionManagementScreen.open(regions, selectedId)
+            ));
+            context.setPacketHandled(true);
+        }
+    }
+
+    public record RegionInfo(
+            String id,
+            String type,
+            String dimension,
+            String parentCityId,
+            String owner,
+            int zoneCount,
+            List<Integer> flags
+    ) {
+        private static RegionInfo from(Region region) {
+            List<Integer> flagValues = new ArrayList<>(Region.Flag.values().length);
+            for (Region.Flag flag : Region.Flag.values()) {
+                Boolean value = region.flag(flag);
+                flagValues.add(value == null ? 2 : value ? 1 : 0);
+            }
+            return new RegionInfo(
+                    region.id(),
+                    region.type().name(),
+                    region.dimension(),
+                    region.parentCityId() == null ? "" : region.parentCityId(),
+                    region.owner().toString(),
+                    region.zones().size(),
+                    List.copyOf(flagValues)
+            );
+        }
+
+        private void encode(FriendlyByteBuf buffer) {
+            buffer.writeUtf(id);
+            buffer.writeUtf(type);
+            buffer.writeUtf(dimension);
+            buffer.writeUtf(parentCityId);
+            buffer.writeUtf(owner);
+            buffer.writeVarInt(zoneCount);
+            buffer.writeVarInt(flags.size());
+            flags.forEach(buffer::writeByte);
+        }
+
+        private static RegionInfo decode(FriendlyByteBuf buffer) {
+            String id = buffer.readUtf();
+            String type = buffer.readUtf();
+            String dimension = buffer.readUtf();
+            String parentCityId = buffer.readUtf();
+            String owner = buffer.readUtf();
+            int zoneCount = buffer.readVarInt();
+            int flagCount = buffer.readVarInt();
+            if (flagCount != Region.Flag.values().length || zoneCount < 0) {
+                throw new IllegalArgumentException("Invalid region snapshot data");
+            }
+            List<Integer> flags = new ArrayList<>(flagCount);
+            for (int i = 0; i < flagCount; i++) {
+                int value = buffer.readUnsignedByte();
+                if (value > 2) {
+                    throw new IllegalArgumentException("Invalid flag value " + value);
+                }
+                flags.add(value);
+            }
+            return new RegionInfo(id, type, dimension, parentCityId, owner, zoneCount, List.copyOf(flags));
+        }
+    }
+}

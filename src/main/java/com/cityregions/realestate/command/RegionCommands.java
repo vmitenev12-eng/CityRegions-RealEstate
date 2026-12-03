@@ -1,6 +1,7 @@
 package com.cityregions.realestate.command;
 
 import com.cityregions.realestate.item.ModItems;
+import com.cityregions.realestate.network.RegionNetwork;
 import com.cityregions.realestate.permission.PermissionLevels;
 import com.cityregions.realestate.region.Cuboid;
 import com.cityregions.realestate.region.Region;
@@ -25,6 +26,9 @@ public final class RegionCommands {
 
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
         dispatcher.register(Commands.literal("cregion")
+                .then(Commands.literal("gui")
+                        .requires(PermissionLevels::canManageRegions)
+                        .executes(context -> openGui(context.getSource().getPlayerOrException())))
                 .then(Commands.literal("wand")
                         .requires(PermissionLevels::canManageRegions)
                         .executes(context -> giveWand(context.getSource().getPlayerOrException())))
@@ -125,12 +129,17 @@ public final class RegionCommands {
                                         ))))));
     }
 
-    private static int giveWand(ServerPlayer player) {
+    public static int giveWand(ServerPlayer player) {
         ItemStack wand = new ItemStack(ModItems.OPERATOR_AXE.get());
         if (!player.getInventory().add(wand)) {
             player.drop(wand, false);
         }
         player.sendSystemMessage(Component.literal("Топор оператора выдан: ПКМ по блоку задает точку выделения."));
+        return 1;
+    }
+
+    private static int openGui(ServerPlayer player) {
+        RegionNetwork.openFor(player);
         return 1;
     }
 
