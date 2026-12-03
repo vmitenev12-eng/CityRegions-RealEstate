@@ -13,6 +13,7 @@ import net.minecraftforge.event.entity.living.LivingAttackEvent;
 import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 import net.minecraftforge.event.level.BlockEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.common.util.BlockSnapshot;
 
 import java.util.List;
 import java.util.UUID;
@@ -28,7 +29,19 @@ public final class RegionEvents {
 
     @SubscribeEvent
     public void onPlace(BlockEvent.EntityPlaceEvent event) {
-        if (event.getEntity() instanceof ServerPlayer player && !allowed(player, event.getPos(), Region.Flag.BUILD)) {
+        if (!(event.getEntity() instanceof ServerPlayer player)) {
+            return;
+        }
+        if (event instanceof BlockEvent.EntityMultiPlaceEvent multiPlaceEvent) {
+            for (BlockSnapshot snapshot : multiPlaceEvent.getReplacedBlockSnapshots()) {
+                if (!allowed(player, snapshot.getPos(), Region.Flag.BUILD)) {
+                    event.setCanceled(true);
+                    deny(player);
+                    return;
+                }
+            }
+        }
+        if (!allowed(player, event.getPos(), Region.Flag.BUILD)) {
             event.setCanceled(true);
             deny(player);
         }
