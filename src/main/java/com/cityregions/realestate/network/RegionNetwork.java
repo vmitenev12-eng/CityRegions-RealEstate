@@ -216,7 +216,14 @@ public final class RegionNetwork {
             String dimension = player.level().dimension().location().toString();
             Region created;
             if (types[flagOrdinal] == Region.Type.CITY) {
-                created = new Region(regionId, Region.Type.CITY, dimension, null, player.getUUID(), selection);
+                created = new Region(
+                        regionId,
+                        Region.Type.CITY,
+                        dimension,
+                        null,
+                        player.getUUID(),
+                        RegionData.fullHeightCityZone(player.serverLevel(), selection)
+                );
             } else {
                 Region city = data.region(parentCityId);
                 if (city == null || city.type() != Region.Type.CITY || !city.dimension().equals(dimension)

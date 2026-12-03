@@ -1,6 +1,8 @@
 {
   "item.cityregions_realestate.operator_axe": "Топор оператора",
   "tooltip.cityregions_realestate.operator_axe": "Выделяет области для управления регионами",
+  "message.cityregions_realestate.city_enter": "Вы вошли в город «%s».",
+  "message.cityregions_realestate.city_exit": "Вы покинули город «%s».",
   "gui.cityregions_realestate.title": "Управление регионами",
   "gui.cityregions_realestate.regions": "Регионы",
   "gui.cityregions_realestate.cities": "Города",
@@ -52,7 +54,7 @@
   "gui.cityregions_realestate.city_choice": "Город: %s",
   "gui.cityregions_realestate.choose_city": "Выберите родительский город.",
   "gui.cityregions_realestate.no_cities": "Сначала создайте город.",
-  "gui.cityregions_realestate.city_volume": "Город будет создан в объеме выделения.",
+  "gui.cityregions_realestate.city_volume": "Город займет X/Z выделения на всю высоту измерения.",
   "gui.cityregions_realestate.duplicate_id": "Регион с ID %s уже существует.",
   "gui.cityregions_realestate.property_outside_city": "Недвижимость должна целиком находиться в одной зоне города этого измерения.",
   "gui.cityregions_realestate.created": "Регион %s создан.",

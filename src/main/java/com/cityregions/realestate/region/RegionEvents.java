@@ -17,13 +17,18 @@ import net.minecraftforge.event.level.BlockEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.common.util.BlockSnapshot;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 public final class RegionEvents {
+    private final Map<UUID, String> playerCities = new HashMap<>();
+
     @SubscribeEvent
     public void onPlayerLogout(PlayerEvent.PlayerLoggedOutEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
+            playerCities.remove(player.getUUID());
             RegionData.get(player.serverLevel()).clearSelection(player.getUUID());
         }
     }
@@ -94,15 +99,50 @@ public final class RegionEvents {
 
     @SubscribeEvent
     public void onPlayerTick(TickEvent.PlayerTickEvent event) {
-        if (event.phase != TickEvent.Phase.END || !(event.player instanceof ServerPlayer player)
-                || player.tickCount % 10 != 0
-                || !PermissionLevels.canManageRegions(player.createCommandSourceStack())) {
+        if (event.phase != TickEvent.Phase.END || !(event.player instanceof ServerPlayer player)) {
             return;
         }
-        Cuboid selection = RegionData.get(player.serverLevel()).selection(player.getUUID());
-        if (selection != null) {
-            showSelection(player, selection);
+        RegionData data = RegionData.get(player.serverLevel());
+        updateCityPresence(player, data);
+        if (player.tickCount % 10 == 0
+                && PermissionLevels.canManageRegions(player.createCommandSourceStack())) {
+            Cuboid selection = data.selection(player.getUUID());
+            if (selection != null) {
+                showSelection(player, selection);
+            }
         }
+    }
+
+    private void updateCityPresence(ServerPlayer player, RegionData data) {
+        String dimension = player.level().dimension().location().toString();
+        Region city = data.findAt(player.blockPosition(), dimension, Region.Type.CITY);
+        String currentCityId = city == null ? "" : city.id();
+        String previousCityId = playerCities.put(player.getUUID(), currentCityId);
+        if (previousCityId == null) {
+            if (city != null) {
+                notifyCityEntry(player, city.id());
+            }
+            return;
+        }
+        if (previousCityId.equals(currentCityId)) {
+            return;
+        }
+        if (!previousCityId.isEmpty()) {
+            player.sendSystemMessage(net.minecraft.network.chat.Component.translatable(
+                    "message.cityregions_realestate.city_exit",
+                    previousCityId
+            ));
+        }
+        if (city != null) {
+            notifyCityEntry(player, city.id());
+        }
+    }
+
+    private static void notifyCityEntry(ServerPlayer player, String cityId) {
+        player.sendSystemMessage(net.minecraft.network.chat.Component.translatable(
+                "message.cityregions_realestate.city_enter",
+                cityId
+        ));
     }
 
     public static boolean allowed(ServerPlayer player, BlockPos pos, Region.Flag flag) {

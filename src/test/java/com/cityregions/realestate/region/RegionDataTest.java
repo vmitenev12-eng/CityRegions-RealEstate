@@ -64,8 +64,9 @@ class RegionDataTest {
     }
 
     @Test
-    void cityRegionRetainsItsSelectedThreeDimensionalVolume() {
+    void cityZonesExpandToDimensionHeightWithoutChangingPropertyBounds() {
         Cuboid selectedVolume = new Cuboid(-20, 32, -14, 45, 98, 36);
+        Cuboid propertyVolume = new Cuboid(-10, 64, -8, 12, 72, 9);
         RegionData data = new RegionData();
         assertTrue(data.create(new Region(
                 "city",
@@ -75,11 +76,50 @@ class RegionDataTest {
                 UUID.randomUUID(),
                 selectedVolume
         )));
+        assertTrue(data.create(new Region(
+                "property",
+                Region.Type.PROPERTY,
+                "minecraft:overworld",
+                "city",
+                UUID.randomUUID(),
+                propertyVolume
+        )));
+        Cuboid netherCityVolume = new Cuboid(100, 40, 100, 120, 80, 120);
+        assertTrue(data.create(new Region(
+                "nether-city",
+                Region.Type.CITY,
+                "minecraft:the_nether",
+                null,
+                UUID.randomUUID(),
+                netherCityVolume
+        )));
 
-        Region restored = RegionData.load(data.save(new CompoundTag())).region("city");
+        data.normalizeCityZones("minecraft:overworld", -64, 319);
+        data.normalizeCityZones("minecraft:overworld", -64, 319);
+        RegionData restoredData = RegionData.load(data.save(new CompoundTag()));
+        Region restoredCity = restoredData.region("city");
+        Region restoredProperty = restoredData.region("property");
 
-        assertNotNull(restored);
-        assertEquals(selectedVolume, restored.zones().get(0));
+        assertNotNull(restoredCity);
+        assertEquals(new Cuboid(-20, -64, -14, 45, 319, 36), restoredCity.zones().get(0));
+        assertEquals(Region.Type.CITY, restoredData.findAt(
+                new BlockPos(-20, -64, -14),
+                "minecraft:overworld",
+                Region.Type.CITY
+        ).type());
+        assertEquals(Region.Type.CITY, restoredData.findAt(
+                new BlockPos(45, 319, 36),
+                "minecraft:overworld",
+                Region.Type.CITY
+        ).type());
+        assertNull(restoredData.findAt(
+                new BlockPos(45, 320, 36),
+                "minecraft:overworld",
+                Region.Type.CITY
+        ));
+        assertNotNull(restoredProperty);
+        assertEquals(propertyVolume, restoredProperty.zones().get(0));
+        assertEquals(netherCityVolume, restoredData.region("nether-city").zones().get(0));
     }
 
     @Test

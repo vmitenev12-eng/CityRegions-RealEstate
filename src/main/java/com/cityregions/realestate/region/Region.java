@@ -97,6 +97,21 @@ public final class Region {
         return true;
     }
 
+    boolean extendCityZonesToHeight(int minY, int maxY) {
+        if (type != Type.CITY) {
+            return false;
+        }
+        boolean changed = false;
+        for (int i = 0; i < zones.size(); i++) {
+            Cuboid zone = zones.get(i);
+            if (zone.minY() != minY || zone.maxY() != maxY) {
+                zones.set(i, new Cuboid(zone.minX(), minY, zone.minZ(), zone.maxX(), maxY, zone.maxZ()));
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
     public boolean isMember(UUID player) {
         return members.contains(player);
     }

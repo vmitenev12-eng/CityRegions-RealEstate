@@ -10,8 +10,10 @@ import net.minecraft.world.level.saveddata.SavedData;
 
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 public final class RegionData extends SavedData {
@@ -20,10 +22,43 @@ public final class RegionData extends SavedData {
     private final Map<String, Region> regions = new LinkedHashMap<>();
     private final Map<UUID, BlockPos[]> selections = new HashMap<>();
     private final Map<UUID, Integer> playerLevels = new HashMap<>();
+    private final Set<String> normalizedCityDimensions = new HashSet<>();
 
     public static RegionData get(ServerLevel level) {
-        return level.getServer().overworld().getDataStorage()
+        RegionData data = level.getServer().overworld().getDataStorage()
                 .computeIfAbsent(RegionData::load, RegionData::new, DATA_NAME);
+        data.normalizeCityZones(
+                level.dimension().location().toString(),
+                level.getMinBuildHeight(),
+                level.getMaxBuildHeight() - 1
+        );
+        return data;
+    }
+
+    public static Cuboid fullHeightCityZone(ServerLevel level, Cuboid selected) {
+        return new Cuboid(
+                selected.minX(),
+                level.getMinBuildHeight(),
+                selected.minZ(),
+                selected.maxX(),
+                level.getMaxBuildHeight() - 1,
+                selected.maxZ()
+        );
+    }
+
+    void normalizeCityZones(String dimension, int minY, int maxY) {
+        if (!normalizedCityDimensions.add(dimension)) {
+            return;
+        }
+        boolean changed = false;
+        for (Region region : regions.values()) {
+            if (region.dimension().equals(dimension)) {
+                changed |= region.extendCityZonesToHeight(minY, maxY);
+            }
+        }
+        if (changed) {
+            setDirty();
+        }
     }
 
     public Collection<Region> regions() {
