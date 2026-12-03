@@ -127,10 +127,19 @@ public final class RegionManagementScreen extends Screen {
                 Component.translatable("gui.cityregions_realestate.close"),
                 button -> onClose()
         ).bounds(left + panelWidth - buttonWidth(72) - 8, top + 22, buttonWidth(72), 20).build());
-
         if (selected == null) {
             return;
         }
+        int sideButtonWidth = buttonWidth(72);
+        addRenderableWidget(Button.builder(
+                Component.translatable("gui.cityregions_realestate.access"),
+                button -> RegionNetwork.requestAccessRefresh(selected.id())
+        ).bounds(
+                left + sideButtonWidth + 12,
+                top + 22,
+                Math.max(40, panelWidth - sideButtonWidth * 2 - 24),
+                20
+        ).build());
 
         boolean compact = panelHeight < 220;
         int flagsTop = compact ? top + panelHeight - 72 : top + 146;

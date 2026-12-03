@@ -135,4 +135,30 @@ class RegionDataTest {
         assertNull(data.selection(player));
         assertNull(RegionData.load(data.save(new CompoundTag())).selection(player));
     }
+
+    @Test
+    void assigningOwnerRemovesThemFromMemberAndBlacklistLists() {
+        UUID initialOwner = UUID.randomUUID();
+        UUID nextOwner = UUID.randomUUID();
+        Region region = new Region(
+                "property",
+                Region.Type.PROPERTY,
+                "minecraft:overworld",
+                "city",
+                initialOwner,
+                new Cuboid(0, 60, 0, 4, 70, 4)
+        );
+        region.addMember(nextOwner);
+        region.setOwner(nextOwner);
+
+        assertEquals(nextOwner, region.owner());
+        assertFalse(region.isMember(nextOwner));
+
+        UUID blacklistedOwner = UUID.randomUUID();
+        region.setBlacklisted(blacklistedOwner, true);
+        region.setOwner(blacklistedOwner);
+
+        assertEquals(blacklistedOwner, region.owner());
+        assertFalse(region.isBlacklisted(blacklistedOwner));
+    }
 }

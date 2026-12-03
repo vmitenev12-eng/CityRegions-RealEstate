@@ -116,6 +116,10 @@ public final class Region {
         return members.contains(player);
     }
 
+    public Set<UUID> members() {
+        return Set.copyOf(members);
+    }
+
     public void addMember(UUID player) {
         members.add(player);
         blacklist.remove(player);
@@ -127,6 +131,10 @@ public final class Region {
 
     public boolean isBlacklisted(UUID player) {
         return blacklist.contains(player);
+    }
+
+    public Set<UUID> blacklist() {
+        return Set.copyOf(blacklist);
     }
 
     public void setBlacklisted(UUID player, boolean value) {

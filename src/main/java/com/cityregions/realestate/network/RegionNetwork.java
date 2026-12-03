@@ -20,11 +20,13 @@ import net.minecraftforge.network.PacketDistributor;
 import net.minecraftforge.network.simple.SimpleChannel;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.UUID;
 import java.util.function.Supplier;
 
 public final class RegionNetwork {
-    private static final String PROTOCOL_VERSION = "1";
+    private static final String PROTOCOL_VERSION = "2";
     private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(CityRegionsMod.MOD_ID, "main"),
             () -> PROTOCOL_VERSION,
@@ -62,6 +64,20 @@ public final class RegionNetwork {
         CHANNEL.sendToServer(new GuiActionPacket(GuiAction.REFRESH, selectedId, "", -1, 0));
     }
 
+    public static void requestAccessRefresh(String regionId) {
+        CHANNEL.sendToServer(new GuiActionPacket(GuiAction.REFRESH_ACCESS, regionId, "", -1, 0));
+    }
+
+    public static void requestAccessChange(String regionId, AccessOperation operation, String target) {
+        CHANNEL.sendToServer(new GuiActionPacket(
+                GuiAction.CHANGE_ACCESS,
+                regionId,
+                target,
+                operation.ordinal(),
+                0
+        ));
+    }
+
     public static void requestOpenGui() {
         CHANNEL.sendToServer(new GuiActionPacket(GuiAction.OPEN_GUI, "", "", -1, 0));
     }
@@ -89,22 +105,40 @@ public final class RegionNetwork {
     }
 
     private static void sendSnapshot(ServerPlayer player, String selectedId) {
+        sendSnapshot(player, selectedId, false);
+    }
+
+    private static void sendSnapshot(ServerPlayer player, String selectedId, boolean accessScreen) {
         MinecraftServer server = player.serverLevel().getServer();
         List<RegionInfo> regions = RegionData.get(player.serverLevel()).regions().stream()
-                .map(region -> RegionInfo.from(region, server))
+                .map(region -> RegionInfo.from(
+                        region,
+                        server,
+                        accessScreen && region.id().equals(selectedId)
+                ))
                 .toList();
         CHANNEL.send(
                 PacketDistributor.PLAYER.with(() -> player),
-                new RegionSnapshotPacket(regions, selectedId)
+                new RegionSnapshotPacket(regions, selectedId, accessScreen)
         );
+    }
+
+    public enum AccessOperation {
+        SET_OWNER,
+        ADD_MEMBER,
+        REMOVE_MEMBER,
+        ADD_BLACKLIST,
+        REMOVE_BLACKLIST
     }
 
     private enum GuiAction {
         REFRESH,
+        REFRESH_ACCESS,
         OPEN_GUI,
         OPEN_CREATE_GUI,
         CREATE_REGION,
         SET_FLAG,
+        CHANGE_ACCESS,
         GIVE_WAND
     }
 
@@ -169,9 +203,11 @@ public final class RegionNetwork {
 
             switch (action) {
                 case REFRESH -> sendSnapshot(player, regionId);
+                case REFRESH_ACCESS -> sendSnapshot(player, regionId, true);
                 case OPEN_GUI -> sendSnapshot(player, "");
                 case OPEN_CREATE_GUI -> openCreateGui(player);
                 case CREATE_REGION -> createRegion(player);
+                case CHANGE_ACCESS -> changeAccess(player);
                 case GIVE_WAND -> {
                     RegionCommands.giveWand(player);
                     sendSnapshot(player, regionId);
@@ -239,6 +275,78 @@ public final class RegionNetwork {
             }
             player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.created", regionId));
             sendSnapshot(player, regionId);
+        }
+
+        private void changeAccess(ServerPlayer player) {
+            AccessOperation[] operations = AccessOperation.values();
+            if (flagOrdinal < 0 || flagOrdinal >= operations.length) {
+                player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.invalid_request"));
+                return;
+            }
+            RegionData data = RegionData.get(player.serverLevel());
+            Region region = data.region(regionId);
+            if (region == null) {
+                player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.region_missing"));
+                sendSnapshot(player, "");
+                return;
+            }
+
+            AccessOperation operation = operations[flagOrdinal];
+            UUID targetId;
+            if (operation == AccessOperation.REMOVE_MEMBER || operation == AccessOperation.REMOVE_BLACKLIST) {
+                try {
+                    targetId = UUID.fromString(parentCityId);
+                } catch (IllegalArgumentException exception) {
+                    player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.invalid_request"));
+                    return;
+                }
+            } else {
+                if (!parentCityId.matches("[A-Za-z0-9_]{3,16}")) {
+                    player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.invalid_player_name"));
+                    return;
+                }
+                com.mojang.authlib.GameProfile profile = resolveProfile(player, parentCityId);
+                if (profile == null || profile.getId() == null) {
+                    player.sendSystemMessage(Component.translatable(
+                            "gui.cityregions_realestate.player_not_found",
+                            parentCityId
+                    ));
+                    return;
+                }
+                targetId = profile.getId();
+            }
+
+            switch (operation) {
+                case SET_OWNER -> {
+                    if (region.type() != Region.Type.PROPERTY) {
+                        player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.owner_property_only"));
+                        return;
+                    }
+                    region.setOwner(targetId);
+                }
+                case ADD_MEMBER -> region.addMember(targetId);
+                case REMOVE_MEMBER -> region.removeMember(targetId);
+                case ADD_BLACKLIST -> {
+                    if (region.owner().equals(targetId)) {
+                        player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.owner_cannot_be_blacklisted"));
+                        return;
+                    }
+                    region.setBlacklisted(targetId, true);
+                }
+                case REMOVE_BLACKLIST -> region.setBlacklisted(targetId, false);
+            }
+
+            data.setDirty();
+            player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.access_updated"));
+            sendSnapshot(player, regionId, true);
+        }
+
+        private static com.mojang.authlib.GameProfile resolveProfile(ServerPlayer player, String name) {
+            ServerPlayer onlinePlayer = player.serverLevel().getServer().getPlayerList().getPlayerByName(name);
+            if (onlinePlayer != null) {
+                return onlinePlayer.getGameProfile();
+            }
+            return player.serverLevel().getServer().getProfileCache().get(name).orElse(null);
         }
 
         private void setFlag(ServerPlayer player) {
@@ -317,10 +425,12 @@ public final class RegionNetwork {
     private static final class RegionSnapshotPacket {
         private final List<RegionInfo> regions;
         private final String selectedId;
+        private final boolean accessScreen;
 
-        private RegionSnapshotPacket(List<RegionInfo> regions, String selectedId) {
+        private RegionSnapshotPacket(List<RegionInfo> regions, String selectedId, boolean accessScreen) {
             this.regions = List.copyOf(regions);
             this.selectedId = selectedId;
+            this.accessScreen = accessScreen;
         }
 
         private RegionSnapshotPacket(FriendlyByteBuf buffer) {
@@ -334,19 +444,27 @@ public final class RegionNetwork {
             }
             regions = List.copyOf(decoded);
             selectedId = buffer.readUtf();
+            accessScreen = buffer.readBoolean();
         }
 
         private void encode(FriendlyByteBuf buffer) {
             buffer.writeVarInt(regions.size());
             regions.forEach(region -> region.encode(buffer));
             buffer.writeUtf(selectedId);
+            buffer.writeBoolean(accessScreen);
         }
 
         private void handle(Supplier<NetworkEvent.Context> contextSupplier) {
             NetworkEvent.Context context = contextSupplier.get();
             context.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(
                     Dist.CLIENT,
-                    () -> () -> com.cityregions.realestate.client.RegionManagementScreen.open(regions, selectedId)
+                    () -> () -> {
+                        if (accessScreen) {
+                            com.cityregions.realestate.client.RegionAccessScreen.open(regions, selectedId);
+                        } else {
+                            com.cityregions.realestate.client.RegionManagementScreen.open(regions, selectedId);
+                        }
+                    }
             ));
             context.setPacketHandled(true);
         }
@@ -359,9 +477,11 @@ public final class RegionNetwork {
             String parentCityId,
             String ownerName,
             int zoneCount,
-            List<Integer> flags
+            List<Integer> flags,
+            List<AccessInfo> members,
+            List<AccessInfo> blacklist
     ) {
-        private static RegionInfo from(Region region, MinecraftServer server) {
+        private static RegionInfo from(Region region, MinecraftServer server, boolean includeAccessLists) {
             List<Integer> flagValues = new ArrayList<>(Region.Flag.values().length);
             for (Region.Flag flag : Region.Flag.values()) {
                 Boolean value = region.flag(flag);
@@ -373,6 +493,18 @@ public final class RegionNetwork {
                     : server.getProfileCache().get(region.owner())
                             .map(com.mojang.authlib.GameProfile::getName)
                             .orElse("");
+            List<AccessInfo> members = includeAccessLists
+                    ? region.members().stream()
+                            .map(id -> AccessInfo.from(id, server))
+                            .sorted(Comparator.comparing(AccessInfo::playerName))
+                            .toList()
+                    : List.of();
+            List<AccessInfo> blacklist = includeAccessLists
+                    ? region.blacklist().stream()
+                            .map(id -> AccessInfo.from(id, server))
+                            .sorted(Comparator.comparing(AccessInfo::playerName))
+                            .toList()
+                    : List.of();
             return new RegionInfo(
                     region.id(),
                     region.type().name(),
@@ -380,7 +512,9 @@ public final class RegionNetwork {
                     region.parentCityId() == null ? "" : region.parentCityId(),
                     ownerName,
                     region.zones().size(),
-                    List.copyOf(flagValues)
+                    List.copyOf(flagValues),
+                    members,
+                    blacklist
             );
         }
 
@@ -393,6 +527,8 @@ public final class RegionNetwork {
             buffer.writeVarInt(zoneCount);
             buffer.writeVarInt(flags.size());
             flags.forEach(buffer::writeByte);
+            writeAccessEntries(buffer, members);
+            writeAccessEntries(buffer, blacklist);
         }
 
         private static RegionInfo decode(FriendlyByteBuf buffer) {
@@ -414,7 +550,51 @@ public final class RegionNetwork {
                 }
                 flags.add(value);
             }
-            return new RegionInfo(id, type, dimension, parentCityId, ownerName, zoneCount, List.copyOf(flags));
+            List<AccessInfo> members = readAccessEntries(buffer);
+            List<AccessInfo> blacklist = readAccessEntries(buffer);
+            return new RegionInfo(
+                    id,
+                    type,
+                    dimension,
+                    parentCityId,
+                    ownerName,
+                    zoneCount,
+                    List.copyOf(flags),
+                    members,
+                    blacklist
+            );
+        }
+
+        private static void writeAccessEntries(FriendlyByteBuf buffer, List<AccessInfo> entries) {
+            buffer.writeVarInt(entries.size());
+            entries.forEach(entry -> {
+                buffer.writeUtf(entry.playerId());
+                buffer.writeUtf(entry.playerName());
+            });
+        }
+
+        private static List<AccessInfo> readAccessEntries(FriendlyByteBuf buffer) {
+            int count = buffer.readVarInt();
+            if (count < 0 || count > 10_000) {
+                throw new IllegalArgumentException("Invalid region access list size " + count);
+            }
+            List<AccessInfo> entries = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                entries.add(new AccessInfo(buffer.readUtf(), buffer.readUtf()));
+            }
+            return List.copyOf(entries);
+        }
+    }
+
+    public record AccessInfo(String playerId, String playerName) {
+        private static AccessInfo from(UUID playerId, MinecraftServer server) {
+            ServerPlayer onlinePlayer = server.getPlayerList().getPlayer(playerId);
+            String name = onlinePlayer != null
+                    ? onlinePlayer.getGameProfile().getName()
+                    : server.getProfileCache().get(playerId)
+                            .map(com.mojang.authlib.GameProfile::getName)
+                            .orElse("");
+            return new AccessInfo(playerId.toString(), name);
         }
     }
 }
