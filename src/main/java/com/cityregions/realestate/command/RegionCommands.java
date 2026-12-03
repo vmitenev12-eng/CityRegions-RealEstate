@@ -212,36 +212,40 @@ public final class RegionCommands {
         if (selected == null) {
             return 0;
         }
+        MergeResult result = mergeSelectedRegion(player, id, selected);
+        if (!result.success()) {
+            source.sendFailure(result.message());
+            return 0;
+        }
+        source.sendSuccess(() -> result.message(), true);
+        return 1;
+    }
+
+    public static MergeResult mergeSelectedRegion(ServerPlayer player, String id, Cuboid selected) {
         Region region = RegionData.get(player.serverLevel()).region(id);
         if (region == null || !region.dimension().equals(player.level().dimension().location().toString())) {
-            source.sendFailure(Component.literal("Регион не найден в этом измерении."));
-            return 0;
+            return new MergeResult(false, Component.translatable("gui.cityregions_realestate.merge_region_missing"));
         }
         Cuboid areaToMerge = region.type() == Region.Type.CITY
                 ? RegionData.fullHeightCityZone(player.serverLevel(), selected)
                 : selected;
         if (region.type() != Region.Type.CITY) {
             Region city = RegionData.get(player.serverLevel()).region(region.parentCityId());
-            boolean contained = false;
-            if (city != null) {
-                for (Cuboid zone : city.zones()) {
-                    if (zone.contains(areaToMerge)) {
-                        contained = true;
-                        break;
-                    }
-                }
-            }
+            boolean contained = city != null && city.zones().stream().anyMatch(zone -> zone.contains(areaToMerge));
             if (!contained) {
-                source.sendFailure(Component.literal("Выделение должно находиться внутри одного куба города."));
-                return 0;
+                return new MergeResult(false, Component.translatable("gui.cityregions_realestate.merge_outside_city"));
             }
         }
         if (!RegionData.get(player.serverLevel()).merge(id, areaToMerge)) {
-            source.sendFailure(Component.literal("Не удалось добавить зону к региону."));
-            return 0;
+            return new MergeResult(false, Component.translatable("gui.cityregions_realestate.merge_failed"));
         }
-        source.sendSuccess(() -> Component.literal("Зона добавлена в регион " + id), true);
-        return 1;
+        return new MergeResult(
+                true,
+                Component.translatable("gui.cityregions_realestate.merge_success", id)
+        );
+    }
+
+    public record MergeResult(boolean success, Component message) {
     }
 
     private static int setFlag(CommandSourceStack source, String id, String name, boolean value) throws com.mojang.brigadier.exceptions.CommandSyntaxException {

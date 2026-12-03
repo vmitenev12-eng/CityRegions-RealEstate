@@ -91,7 +91,6 @@ public final class CreateRegionScreen extends Screen {
             }).bounds(left + 22 + typeWidth, top + 78, panelWidth - typeWidth - 36, 20).build());
 
             streetSuggestionButton = addAddressField(
-                    Component.translatable("gui.cityregions_realestate.street_name"),
                     pendingStreet,
                     110,
                     64,
@@ -99,7 +98,6 @@ public final class CreateRegionScreen extends Screen {
                     this::streetChoices
             );
             houseSuggestionButton = addAddressField(
-                    Component.translatable("gui.cityregions_realestate.house_number"),
                     pendingHouse,
                     140,
                     24,
@@ -107,7 +105,6 @@ public final class CreateRegionScreen extends Screen {
                     this::houseChoices
             );
             unitSuggestionButton = addAddressField(
-                    Component.translatable("gui.cityregions_realestate.unit_name"),
                     pendingUnit,
                     170,
                     32,
@@ -148,7 +145,6 @@ public final class CreateRegionScreen extends Screen {
     }
 
     private Button addAddressField(
-            Component hint,
             String value,
             int rowY,
             int maxLength,
@@ -157,7 +153,7 @@ public final class CreateRegionScreen extends Screen {
     ) {
         int selectorWidth = Math.min(140, Math.max(64, (panelWidth - 38) / 3));
         int inputWidth = Math.max(36, panelWidth - selectorWidth - 34);
-        EditBox input = new EditBox(font, left + 14, top + rowY, inputWidth, 20, hint);
+        EditBox input = new EditBox(font, left + 14, top + rowY, inputWidth, 20, Component.empty());
         input.setMaxLength(maxLength);
         input.setValue(value);
         addRenderableWidget(input);
@@ -273,6 +269,16 @@ public final class CreateRegionScreen extends Screen {
         graphics.drawString(font, Component.translatable("gui.cityregions_realestate.selection_bounds",
                 selection.minX(), selection.minY(), selection.minZ(),
                 selection.maxX(), selection.maxY(), selection.maxZ()), left + 14, top + 30, 0xFFD0D8E2);
+        graphics.drawString(font, Component.translatable("gui.cityregions_realestate.region_id"),
+                left + 14, top + 39, 0xFFE0E7F0);
+        if (type == Region.Type.PROPERTY && !cities.isEmpty()) {
+            graphics.drawString(font, Component.translatable("gui.cityregions_realestate.street_name"),
+                    left + 14, top + 99, 0xFFE0E7F0);
+            graphics.drawString(font, Component.translatable("gui.cityregions_realestate.house_number"),
+                    left + 14, top + 129, 0xFFE0E7F0);
+            graphics.drawString(font, Component.translatable("gui.cityregions_realestate.unit_name"),
+                    left + 14, top + 159, 0xFFE0E7F0);
+        }
         if (type == Region.Type.PROPERTY && cities.isEmpty()) {
             graphics.drawString(font, Component.translatable("gui.cityregions_realestate.no_cities"),
                     left + 14, top + 112, 0xFFFFAA66);

@@ -26,7 +26,7 @@ import java.util.UUID;
 import java.util.function.Supplier;
 
 public final class RegionNetwork {
-    private static final String PROTOCOL_VERSION = "4";
+    private static final String PROTOCOL_VERSION = "5";
     private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(CityRegionsMod.MOD_ID, "main"),
             () -> PROTOCOL_VERSION,
@@ -118,6 +118,10 @@ public final class RegionNetwork {
         CHANNEL.sendToServer(new GuiActionPacket(GuiAction.DELETE_REGION, regionId, "", -1, 0));
     }
 
+    public static void requestMergeSelection(String regionId) {
+        CHANNEL.sendToServer(new GuiActionPacket(GuiAction.MERGE_SELECTION, regionId, "", -1, 0));
+    }
+
     private static void sendSnapshot(ServerPlayer player, String selectedId) {
         sendSnapshot(player, selectedId, false);
     }
@@ -158,6 +162,7 @@ public final class RegionNetwork {
         SET_FLAG,
         CHANGE_ACCESS,
         DELETE_REGION,
+        MERGE_SELECTION,
         GIVE_WAND
     }
 
@@ -253,6 +258,7 @@ public final class RegionNetwork {
                 case CREATE_REGION -> createRegion(player);
                 case CHANGE_ACCESS -> changeAccess(player);
                 case DELETE_REGION -> deleteRegion(player);
+                case MERGE_SELECTION -> mergeSelection(player);
                 case GIVE_WAND -> {
                     RegionCommands.giveWand(player);
                     sendSnapshot(player, regionId);
@@ -390,6 +396,20 @@ public final class RegionNetwork {
                     deletedCount
             ));
             sendSnapshot(player, returnCityId);
+        }
+
+        private void mergeSelection(ServerPlayer player) {
+            RegionData data = RegionData.get(player.serverLevel());
+            Cuboid selection = data.selection(player.getUUID());
+            if (selection == null) {
+                player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.selection_required"));
+                return;
+            }
+            RegionCommands.MergeResult result = RegionCommands.mergeSelectedRegion(player, regionId, selection);
+            player.sendSystemMessage(result.message());
+            if (result.success()) {
+                sendSnapshot(player, regionId, false, true);
+            }
         }
 
         private void changeAccess(ServerPlayer player) {

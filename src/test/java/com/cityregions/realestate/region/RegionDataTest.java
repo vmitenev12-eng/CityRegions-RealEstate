@@ -43,6 +43,7 @@ class RegionDataTest {
         );
         region.addMember(member);
         region.setBlacklisted(blocked, true);
+        region.addZone(new Cuboid(10, 60, 10, 14, 70, 14));
         region.setFlag(Region.Flag.BUILD, false);
         region.setFlag(Region.Flag.INTERACT, true);
         region.clearFlag(Region.Flag.INTERACT);
@@ -60,6 +61,7 @@ class RegionDataTest {
         assertEquals("Улица 1", restoredRegion.streetName());
         assertEquals("12", restoredRegion.houseNumber());
         assertEquals("кв. 3", restoredRegion.unitName());
+        assertEquals(2, restoredRegion.zones().size());
         assertTrue(restored.hasPropertyAddress("city", "улица 1", "12", "КВ. 3"));
         assertFalse(restored.hasPropertyAddress("another-city", "Улица 1", "12", "кв. 3"));
         assertTrue(restoredRegion.isMember(member));
@@ -217,5 +219,30 @@ class RegionDataTest {
         assertNotNull(data.region("city-two"));
         assertNull(data.region("other-property"));
         assertEquals(0, data.delete("missing"));
+    }
+
+    @Test
+    void loadingLegacyPropertyWithoutAddressKeepsThePropertyAndItsZone() {
+        UUID owner = UUID.randomUUID();
+        RegionData data = new RegionData();
+        Region legacyProperty = new Region(
+                "legacy-room",
+                Region.Type.PROPERTY,
+                "minecraft:overworld",
+                "city",
+                owner,
+                new Cuboid(3, 60, 3, 8, 70, 8)
+        );
+        assertTrue(data.create(legacyProperty));
+
+        RegionData loaded = RegionData.load(data.save(new CompoundTag()));
+        Region restored = loaded.region("legacy-room");
+
+        assertNotNull(restored);
+        assertEquals("city", restored.parentCityId());
+        assertEquals("", restored.streetName());
+        assertEquals("", restored.houseNumber());
+        assertEquals("", restored.unitName());
+        assertEquals(legacyProperty.zones(), restored.zones());
     }
 }
