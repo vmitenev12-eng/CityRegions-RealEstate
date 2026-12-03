@@ -3,6 +3,7 @@ package com.cityregions.realestate.network;
 import com.cityregions.realestate.CityRegionsMod;
 import com.cityregions.realestate.command.RegionCommands;
 import com.cityregions.realestate.permission.PermissionLevels;
+import com.cityregions.realestate.region.Cuboid;
 import com.cityregions.realestate.region.Region;
 import com.cityregions.realestate.region.RegionData;
 import net.minecraft.network.FriendlyByteBuf;
@@ -45,6 +46,11 @@ public final class RegionNetwork {
                 .decoder(RegionSnapshotPacket::new)
                 .consumerMainThread(RegionSnapshotPacket::handle)
                 .add();
+        CHANNEL.messageBuilder(CreateRegionContextPacket.class, packetId++, NetworkDirection.PLAY_TO_CLIENT)
+                .encoder(CreateRegionContextPacket::encode)
+                .decoder(CreateRegionContextPacket::new)
+                .consumerMainThread(CreateRegionContextPacket::handle)
+                .add();
     }
 
     public static void openFor(ServerPlayer player) {
@@ -52,15 +58,33 @@ public final class RegionNetwork {
     }
 
     public static void requestRefresh(String selectedId) {
-        CHANNEL.sendToServer(new GuiActionPacket(GuiAction.REFRESH, selectedId, -1, 0));
+        CHANNEL.sendToServer(new GuiActionPacket(GuiAction.REFRESH, selectedId, "", -1, 0));
+    }
+
+    public static void requestOpenGui() {
+        CHANNEL.sendToServer(new GuiActionPacket(GuiAction.OPEN_GUI, "", "", -1, 0));
+    }
+
+    public static void requestOpenCreateGui() {
+        CHANNEL.sendToServer(new GuiActionPacket(GuiAction.OPEN_CREATE_GUI, "", "", -1, 0));
     }
 
     public static void requestFlagChange(String regionId, Region.Flag flag, int value) {
-        CHANNEL.sendToServer(new GuiActionPacket(GuiAction.SET_FLAG, regionId, flag.ordinal(), value));
+        CHANNEL.sendToServer(new GuiActionPacket(GuiAction.SET_FLAG, regionId, "", flag.ordinal(), value));
+    }
+
+    public static void requestCreateRegion(String id, Region.Type type, String parentCityId) {
+        CHANNEL.sendToServer(new GuiActionPacket(
+                GuiAction.CREATE_REGION,
+                id,
+                parentCityId,
+                type.ordinal(),
+                0
+        ));
     }
 
     public static void requestWand() {
-        CHANNEL.sendToServer(new GuiActionPacket(GuiAction.GIVE_WAND, "", -1, 0));
+        CHANNEL.sendToServer(new GuiActionPacket(GuiAction.GIVE_WAND, "", "", -1, 0));
     }
 
     private static void sendSnapshot(ServerPlayer player, String selectedId) {
@@ -75,6 +99,9 @@ public final class RegionNetwork {
 
     private enum GuiAction {
         REFRESH,
+        OPEN_GUI,
+        OPEN_CREATE_GUI,
+        CREATE_REGION,
         SET_FLAG,
         GIVE_WAND
     }
@@ -82,12 +109,20 @@ public final class RegionNetwork {
     private static final class GuiActionPacket {
         private final GuiAction action;
         private final String regionId;
+        private final String parentCityId;
         private final int flagOrdinal;
         private final int flagValue;
 
-        private GuiActionPacket(GuiAction action, String regionId, int flagOrdinal, int flagValue) {
+        private GuiActionPacket(
+                GuiAction action,
+                String regionId,
+                String parentCityId,
+                int flagOrdinal,
+                int flagValue
+        ) {
             this.action = action;
             this.regionId = regionId;
+            this.parentCityId = parentCityId;
             this.flagOrdinal = flagOrdinal;
             this.flagValue = flagValue;
         }
@@ -99,6 +134,7 @@ public final class RegionNetwork {
             }
             action = GuiAction.values()[actionOrdinal];
             regionId = buffer.readUtf();
+            parentCityId = buffer.readUtf();
             flagOrdinal = buffer.readByte();
             flagValue = buffer.readUnsignedByte();
             if (flagValue > 2) {
@@ -109,6 +145,7 @@ public final class RegionNetwork {
         private void encode(FriendlyByteBuf buffer) {
             buffer.writeByte(action.ordinal());
             buffer.writeUtf(regionId);
+            buffer.writeUtf(parentCityId);
             buffer.writeByte(flagOrdinal);
             buffer.writeByte(flagValue);
         }
@@ -130,12 +167,69 @@ public final class RegionNetwork {
 
             switch (action) {
                 case REFRESH -> sendSnapshot(player, regionId);
+                case OPEN_GUI -> sendSnapshot(player, "");
+                case OPEN_CREATE_GUI -> openCreateGui(player);
+                case CREATE_REGION -> createRegion(player);
                 case GIVE_WAND -> {
                     RegionCommands.giveWand(player);
                     sendSnapshot(player, regionId);
                 }
                 case SET_FLAG -> setFlag(player);
             }
+        }
+
+        private void openCreateGui(ServerPlayer player) {
+            RegionData data = RegionData.get(player.serverLevel());
+            Cuboid selection = data.selection(player.getUUID());
+            if (selection == null) {
+                player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.selection_required"));
+                return;
+            }
+            String dimension = player.level().dimension().location().toString();
+            List<String> cities = data.regions().stream()
+                    .filter(region -> region.type() == Region.Type.CITY && region.dimension().equals(dimension))
+                    .map(Region::id)
+                    .toList();
+            CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new CreateRegionContextPacket(selection, cities));
+        }
+
+        private void createRegion(ServerPlayer player) {
+            Region.Type[] types = Region.Type.values();
+            if (flagOrdinal < 0 || flagOrdinal >= types.length || regionId.isBlank() || regionId.length() > 64
+                    || regionId.chars().anyMatch(Character::isWhitespace)) {
+                player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.invalid_request"));
+                return;
+            }
+
+            RegionData data = RegionData.get(player.serverLevel());
+            if (data.region(regionId) != null) {
+                player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.duplicate_id", regionId));
+                return;
+            }
+            Cuboid selection = data.selection(player.getUUID());
+            if (selection == null) {
+                player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.selection_required"));
+                return;
+            }
+            String dimension = player.level().dimension().location().toString();
+            Region created;
+            if (types[flagOrdinal] == Region.Type.CITY) {
+                created = new Region(regionId, Region.Type.CITY, dimension, null, player.getUUID(), selection);
+            } else {
+                Region city = data.region(parentCityId);
+                if (city == null || city.type() != Region.Type.CITY || !city.dimension().equals(dimension)
+                        || city.zones().stream().noneMatch(zone -> zone.contains(selection))) {
+                    player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.property_outside_city"));
+                    return;
+                }
+                created = new Region(regionId, Region.Type.PROPERTY, dimension, city.id(), player.getUUID(), selection);
+            }
+            if (!data.create(created)) {
+                player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.duplicate_id", regionId));
+                return;
+            }
+            player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.created", regionId));
+            sendSnapshot(player, regionId);
         }
 
         private void setFlag(ServerPlayer player) {
@@ -158,6 +252,56 @@ public final class RegionNetwork {
             }
             RegionData.get(player.serverLevel()).setDirty();
             sendSnapshot(player, regionId);
+        }
+    }
+
+    private static final class CreateRegionContextPacket {
+        private final Cuboid selection;
+        private final List<String> cities;
+
+        private CreateRegionContextPacket(Cuboid selection, List<String> cities) {
+            this.selection = selection;
+            this.cities = List.copyOf(cities);
+        }
+
+        private CreateRegionContextPacket(FriendlyByteBuf buffer) {
+            selection = new Cuboid(
+                    buffer.readInt(),
+                    buffer.readInt(),
+                    buffer.readInt(),
+                    buffer.readInt(),
+                    buffer.readInt(),
+                    buffer.readInt()
+            );
+            int count = buffer.readVarInt();
+            if (count < 0 || count > 10_000) {
+                throw new IllegalArgumentException("Invalid city count " + count);
+            }
+            List<String> decoded = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                decoded.add(buffer.readUtf());
+            }
+            cities = List.copyOf(decoded);
+        }
+
+        private void encode(FriendlyByteBuf buffer) {
+            buffer.writeInt(selection.minX());
+            buffer.writeInt(selection.minY());
+            buffer.writeInt(selection.minZ());
+            buffer.writeInt(selection.maxX());
+            buffer.writeInt(selection.maxY());
+            buffer.writeInt(selection.maxZ());
+            buffer.writeVarInt(cities.size());
+            cities.forEach(buffer::writeUtf);
+        }
+
+        private void handle(Supplier<NetworkEvent.Context> contextSupplier) {
+            NetworkEvent.Context context = contextSupplier.get();
+            context.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(
+                    Dist.CLIENT,
+                    () -> () -> com.cityregions.realestate.client.CreateRegionScreen.open(selection, cities)
+            ));
+            context.setPacketHandled(true);
         }
     }
 

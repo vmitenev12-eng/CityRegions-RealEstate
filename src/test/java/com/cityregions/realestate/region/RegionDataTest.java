@@ -62,4 +62,23 @@ class RegionDataTest {
         assertEquals(1, restored.playerLevel(member));
         assertNull(restored.selection(UUID.randomUUID()));
     }
+
+    @Test
+    void cityRegionRetainsItsSelectedThreeDimensionalVolume() {
+        Cuboid selectedVolume = new Cuboid(-20, 32, -14, 45, 98, 36);
+        RegionData data = new RegionData();
+        assertTrue(data.create(new Region(
+                "city",
+                Region.Type.CITY,
+                "minecraft:overworld",
+                null,
+                UUID.randomUUID(),
+                selectedVolume
+        )));
+
+        Region restored = RegionData.load(data.save(new CompoundTag())).region("city");
+
+        assertNotNull(restored);
+        assertEquals(selectedVolume, restored.zones().get(0));
+    }
 }

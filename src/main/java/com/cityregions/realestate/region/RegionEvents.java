@@ -8,6 +8,7 @@ import net.minecraft.tags.BlockTags;
 import net.minecraft.world.Container;
 import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.living.LivingAttackEvent;
 import net.minecraftforge.event.entity.player.PlayerInteractEvent;
@@ -86,7 +87,8 @@ public final class RegionEvents {
     @SubscribeEvent
     public void onPlayerTick(TickEvent.PlayerTickEvent event) {
         if (event.phase != TickEvent.Phase.END || !(event.player instanceof ServerPlayer player)
-                || player.tickCount % 10 != 0 || PermissionLevels.effectiveLevel(player) < 3) {
+                || player.tickCount % 10 != 0
+                || !PermissionLevels.canManageRegions(player.createCommandSourceStack())) {
             return;
         }
         Cuboid selection = RegionData.get(player.serverLevel()).selection(player.getUUID());
@@ -192,37 +194,37 @@ public final class RegionEvents {
     }
 
     private static void showSelection(ServerPlayer player, Cuboid box) {
-        List<BlockPos> corners = List.of(
-                new BlockPos(box.minX(), box.minY(), box.minZ()),
-                new BlockPos(box.minX(), box.minY(), box.maxZ()),
-                new BlockPos(box.minX(), box.maxY(), box.minZ()),
-                new BlockPos(box.minX(), box.maxY(), box.maxZ()),
-                new BlockPos(box.maxX(), box.minY(), box.minZ()),
-                new BlockPos(box.maxX(), box.minY(), box.maxZ()),
-                new BlockPos(box.maxX(), box.maxY(), box.minZ()),
-                new BlockPos(box.maxX(), box.maxY(), box.maxZ())
+        List<Vec3> corners = List.of(
+                new Vec3(box.minX(), box.minY(), box.minZ()),
+                new Vec3(box.minX(), box.minY(), box.maxZ() + 1.0),
+                new Vec3(box.minX(), box.maxY() + 1.0, box.minZ()),
+                new Vec3(box.minX(), box.maxY() + 1.0, box.maxZ() + 1.0),
+                new Vec3(box.maxX() + 1.0, box.minY(), box.minZ()),
+                new Vec3(box.maxX() + 1.0, box.minY(), box.maxZ() + 1.0),
+                new Vec3(box.maxX() + 1.0, box.maxY() + 1.0, box.minZ()),
+                new Vec3(box.maxX() + 1.0, box.maxY() + 1.0, box.maxZ() + 1.0)
         );
         for (int i = 0; i < corners.size(); i++) {
-            BlockPos start = corners.get(i);
+            Vec3 start = corners.get(i);
             for (int j = i + 1; j < corners.size(); j++) {
-                BlockPos end = corners.get(j);
-                int dx = end.getX() - start.getX();
-                int dy = end.getY() - start.getY();
-                int dz = end.getZ() - start.getZ();
+                Vec3 end = corners.get(j);
+                double dx = end.x - start.x;
+                double dy = end.y - start.y;
+                double dz = end.z - start.z;
                 if ((dx != 0 ? 1 : 0) + (dy != 0 ? 1 : 0) + (dz != 0 ? 1 : 0) != 1) {
                     continue;
                 }
-                int steps = Math.max(Math.abs(dx), Math.max(Math.abs(dy), Math.abs(dz)));
-                int samples = Math.min(steps, 64);
+                int steps = (int) Math.max(Math.abs(dx), Math.max(Math.abs(dy), Math.abs(dz)));
+                int samples = Math.min(steps, 128);
                 for (int step = 0; step <= samples; step++) {
                     double fraction = samples == 0 ? 0 : (double) step / samples;
                     player.serverLevel().sendParticles(
                             player,
                             ParticleTypes.END_ROD,
                             false,
-                            start.getX() + 0.5 + dx * fraction,
-                            start.getY() + 0.5 + dy * fraction,
-                            start.getZ() + 0.5 + dz * fraction,
+                            start.x + dx * fraction,
+                            start.y + dy * fraction,
+                            start.z + dz * fraction,
                             1,
                             0,
                             0,

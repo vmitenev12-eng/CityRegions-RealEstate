@@ -29,7 +29,8 @@ public class OperatorAxeItem extends Item {
 
     @Override
     public InteractionResult useOn(UseOnContext context) {
-        if (!(context.getPlayer() instanceof ServerPlayer player) || PermissionLevels.effectiveLevel(player) < 3) {
+        if (!(context.getPlayer() instanceof ServerPlayer player)
+                || !PermissionLevels.canManageRegions(player.createCommandSourceStack())) {
             return InteractionResult.PASS;
         }
 

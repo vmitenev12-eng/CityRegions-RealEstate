@@ -149,8 +149,14 @@ public final class RegionCommands {
         if (selection == null) {
             return 0;
         }
-        Cuboid city = new Cuboid(selection.minX(), -64, selection.minZ(), selection.maxX(), 320, selection.maxZ());
-        Region region = new Region(id, Region.Type.CITY, player.level().dimension().location().toString(), null, player.getUUID(), city);
+        Region region = new Region(
+                id,
+                Region.Type.CITY,
+                player.level().dimension().location().toString(),
+                null,
+                player.getUUID(),
+                selection
+        );
         if (!RegionData.get(player.serverLevel()).create(region)) {
             source.sendFailure(Component.literal("Регион с таким ID уже существует."));
             return 0;
@@ -211,9 +217,7 @@ public final class RegionCommands {
             source.sendFailure(Component.literal("Регион не найден в этом измерении."));
             return 0;
         }
-        if (region.type() == Region.Type.CITY) {
-            areaToMerge = new Cuboid(selected.minX(), -64, selected.minZ(), selected.maxX(), 320, selected.maxZ());
-        } else {
+        if (region.type() != Region.Type.CITY) {
             Region city = RegionData.get(player.serverLevel()).region(region.parentCityId());
             boolean contained = false;
             if (city != null) {
