@@ -90,6 +90,22 @@ public final class RegionData extends SavedData {
         return true;
     }
 
+    public int delete(String id) {
+        Region region = regions.remove(id);
+        if (region == null) {
+            return 0;
+        }
+        int deletedCount = 1;
+        if (region.type() == Region.Type.CITY) {
+            int before = regions.size();
+            regions.values().removeIf(candidate -> candidate.type() == Region.Type.PROPERTY
+                    && id.equals(candidate.parentCityId()));
+            deletedCount += before - regions.size();
+        }
+        setDirty();
+        return deletedCount;
+    }
+
     public boolean merge(String id, Cuboid zone) {
         Region region = regions.get(id);
         if (region == null || !region.addZone(zone)) {

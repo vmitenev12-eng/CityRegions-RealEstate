@@ -169,4 +169,53 @@ class RegionDataTest {
         assertEquals(blacklistedOwner, region.owner());
         assertFalse(region.isBlacklisted(blacklistedOwner));
     }
+
+    @Test
+    void deletingCityAlsoDeletesItsPropertiesButLeavesOtherCitiesUntouched() {
+        RegionData data = new RegionData();
+        UUID owner = UUID.randomUUID();
+        assertTrue(data.create(new Region(
+                "city",
+                Region.Type.CITY,
+                "minecraft:overworld",
+                null,
+                owner,
+                new Cuboid(0, -64, 0, 20, 319, 20)
+        )));
+        assertTrue(data.create(new Region(
+                "city-two",
+                Region.Type.CITY,
+                "minecraft:overworld",
+                null,
+                owner,
+                new Cuboid(30, -64, 30, 50, 319, 50)
+        )));
+        assertTrue(data.create(new Region(
+                "property",
+                Region.Type.PROPERTY,
+                "minecraft:overworld",
+                "city",
+                owner,
+                new Cuboid(1, 60, 1, 4, 70, 4)
+        )));
+        assertTrue(data.create(new Region(
+                "other-property",
+                Region.Type.PROPERTY,
+                "minecraft:overworld",
+                "city-two",
+                owner,
+                new Cuboid(31, 60, 31, 34, 70, 34)
+        )));
+
+        assertEquals(2, data.delete("city"));
+
+        assertNull(data.region("city"));
+        assertNull(data.region("property"));
+        assertNotNull(data.region("city-two"));
+        assertNotNull(data.region("other-property"));
+        assertEquals(1, data.delete("other-property"));
+        assertNotNull(data.region("city-two"));
+        assertNull(data.region("other-property"));
+        assertEquals(0, data.delete("missing"));
+    }
 }

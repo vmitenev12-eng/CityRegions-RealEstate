@@ -26,7 +26,7 @@ import java.util.UUID;
 import java.util.function.Supplier;
 
 public final class RegionNetwork {
-    private static final String PROTOCOL_VERSION = "3";
+    private static final String PROTOCOL_VERSION = "4";
     private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(CityRegionsMod.MOD_ID, "main"),
             () -> PROTOCOL_VERSION,
@@ -114,6 +114,10 @@ public final class RegionNetwork {
         CHANNEL.sendToServer(new GuiActionPacket(GuiAction.GIVE_WAND, "", "", -1, 0));
     }
 
+    public static void requestDeleteRegion(String regionId) {
+        CHANNEL.sendToServer(new GuiActionPacket(GuiAction.DELETE_REGION, regionId, "", -1, 0));
+    }
+
     private static void sendSnapshot(ServerPlayer player, String selectedId) {
         sendSnapshot(player, selectedId, false);
     }
@@ -153,6 +157,7 @@ public final class RegionNetwork {
         CREATE_REGION,
         SET_FLAG,
         CHANGE_ACCESS,
+        DELETE_REGION,
         GIVE_WAND
     }
 
@@ -247,6 +252,7 @@ public final class RegionNetwork {
                 case OPEN_CREATE_GUI -> openCreateGui(player);
                 case CREATE_REGION -> createRegion(player);
                 case CHANGE_ACCESS -> changeAccess(player);
+                case DELETE_REGION -> deleteRegion(player);
                 case GIVE_WAND -> {
                     RegionCommands.giveWand(player);
                     sendSnapshot(player, regionId);
@@ -361,6 +367,29 @@ public final class RegionNetwork {
             return !value.isBlank()
                     && value.length() <= maxLength
                     && value.chars().noneMatch(Character::isISOControl);
+        }
+
+        private void deleteRegion(ServerPlayer player) {
+            RegionData data = RegionData.get(player.serverLevel());
+            Region region = data.region(regionId);
+            if (region == null) {
+                player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.region_missing"));
+                sendSnapshot(player, "");
+                return;
+            }
+            String returnCityId = region.type() == Region.Type.PROPERTY ? region.parentCityId() : "";
+            int deletedCount = data.delete(regionId);
+            if (deletedCount == 0) {
+                player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.region_missing"));
+                sendSnapshot(player, "");
+                return;
+            }
+            player.sendSystemMessage(Component.translatable(
+                    "gui.cityregions_realestate.region_deleted",
+                    regionId,
+                    deletedCount
+            ));
+            sendSnapshot(player, returnCityId);
         }
 
         private void changeAccess(ServerPlayer player) {
