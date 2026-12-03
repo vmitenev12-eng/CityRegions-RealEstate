@@ -1,5 +1,6 @@
 package com.cityregions.realestate.region;
 
+import com.cityregions.realestate.economy.RentalService;
 import com.cityregions.realestate.permission.PermissionLevels;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.ParticleTypes;
@@ -113,6 +114,19 @@ public final class RegionEvents {
         }
     }
 
+    @SubscribeEvent
+    public void onServerTick(TickEvent.ServerTickEvent event) {
+        if (event.phase != TickEvent.Phase.END || event.getServer().getTickCount() % 20 != 0) {
+            return;
+        }
+        net.minecraft.server.MinecraftServer server = event.getServer();
+        RentalService.tick(server.overworld());
+        RegionData data = RegionData.get(server.overworld());
+        for (net.minecraft.server.level.ServerLevel level : server.getAllLevels()) {
+            data.processRentalRollbacks(level);
+        }
+    }
+
     private void updateCityPresence(ServerPlayer player, RegionData data) {
         String dimension = player.level().dimension().location().toString();
         Region city = data.findAt(player.blockPosition(), dimension, Region.Type.CITY);
@@ -178,6 +192,15 @@ public final class RegionEvents {
         return true;
     }
 
+    public static boolean isRentalGraceBlock(ServerPlayer player, BlockPos pos) {
+        RegionData data = RegionData.get(player.serverLevel());
+        String dimension = player.level().dimension().location().toString();
+        Region property = data.findAt(pos, dimension, Region.Type.PROPERTY);
+        return property != null
+                && player.getUUID().equals(property.tenant())
+                && property.graceDeadlineAt() > System.currentTimeMillis();
+    }
+
     public static boolean mayModifyBoundaryMicroBlock(ServerPlayer player, BlockPos targetPos, MicroBox box) {
         int level = PermissionLevels.effectiveLevel(player);
         if (level < 2 || level >= 3 || !box.isSingleSixteenthCube()) {
@@ -215,7 +238,9 @@ public final class RegionEvents {
     }
 
     private static boolean owns(Region region, UUID player) {
-        return region.owner().equals(player) || region.isMember(player);
+        return region.owner().equals(player)
+                || region.isMember(player)
+                || player.equals(region.tenant());
     }
 
     private static boolean propertyDefault(Region.Flag flag) {

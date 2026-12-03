@@ -23,6 +23,12 @@ public final class RegionKeyMappings {
             GLFW.GLFW_KEY_LEFT_ALT,
             "key.categories.cityregions_realestate"
     );
+    public static final KeyMapping OPEN_ECONOMY_SETTINGS = new KeyMapping(
+            "key.cityregions_realestate.open_economy_settings",
+            InputConstants.Type.KEYSYM,
+            GLFW.GLFW_KEY_T,
+            "key.categories.cityregions_realestate"
+    );
 
     private RegionKeyMappings() {
     }
@@ -31,5 +37,6 @@ public final class RegionKeyMappings {
     public static void register(RegisterKeyMappingsEvent event) {
         event.register(OPEN_MANAGEMENT);
         event.register(CREATE_REGION);
+        event.register(OPEN_ECONOMY_SETTINGS);
     }
 }

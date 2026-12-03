@@ -245,4 +245,148 @@ class RegionDataTest {
         assertEquals("", restored.unitName());
         assertEquals(legacyProperty.zones(), restored.zones());
     }
+
+    @Test
+    void propertyAddressCannotDuplicateAUnitWithinTheSameHouse() {
+        UUID owner = UUID.randomUUID();
+        RegionData data = new RegionData();
+        assertTrue(data.create(new Region(
+                "first-unit",
+                Region.Type.PROPERTY,
+                "minecraft:overworld",
+                "city",
+                owner,
+                new Cuboid(0, 60, 0, 4, 70, 4),
+                "Main Street",
+                "12 B",
+                "A 1"
+        )));
+
+        assertFalse(data.create(new Region(
+                "duplicate-unit",
+                Region.Type.PROPERTY,
+                "minecraft:overworld",
+                "city",
+                owner,
+                new Cuboid(5, 60, 0, 9, 70, 4),
+                "main street",
+                "12 b",
+                "a 1"
+        )));
+        assertTrue(data.create(new Region(
+                "another-unit",
+                Region.Type.PROPERTY,
+                "minecraft:overworld",
+                "city",
+                owner,
+                new Cuboid(10, 60, 0, 14, 70, 4),
+                "Main Street",
+                "12 B",
+                "B 2"
+        )));
+        assertTrue(data.create(new Region(
+                "same-unit-other-house",
+                Region.Type.PROPERTY,
+                "minecraft:overworld",
+                "city",
+                owner,
+                new Cuboid(15, 60, 0, 19, 70, 4),
+                "Main Street",
+                "14",
+                "A 1"
+        )));
+        assertTrue(data.create(new Region(
+                "same-unit-other-city",
+                Region.Type.PROPERTY,
+                "minecraft:overworld",
+                "another-city",
+                owner,
+                new Cuboid(20, 60, 0, 24, 70, 4),
+                "Main Street",
+                "12 B",
+                "A 1"
+        )));
+    }
+
+    @Test
+    void rentalTermsBalancesAndApprovedLeaseSurviveRoundTrip() {
+        UUID owner = UUID.randomUUID();
+        UUID tenant = UUID.randomUUID();
+        RegionData data = new RegionData();
+        Region city = new Region(
+                "city",
+                Region.Type.CITY,
+                "minecraft:overworld",
+                null,
+                owner,
+                new Cuboid(0, -64, 0, 20, 319, 20)
+        );
+        Region property = new Region(
+                "property",
+                Region.Type.PROPERTY,
+                "minecraft:overworld",
+                "city",
+                owner,
+                new Cuboid(1, 60, 1, 4, 70, 4)
+        );
+        assertTrue(city.setTaxBasisPoints(750));
+        assertTrue(property.setRentPriceCents(12_345));
+        assertTrue(data.create(city));
+        assertTrue(data.create(property));
+        assertTrue(data.setFallbackBalanceCents(tenant, 20_000));
+        assertTrue(data.setRentalTerms(
+                14L * 24 * 60 * 60 * 1_000,
+                2L * 24 * 60 * 60 * 1_000,
+                4L * 24 * 60 * 60 * 1_000
+        ));
+        assertTrue(data.applyForRental("property", tenant));
+        assertTrue(data.approveRental("property", owner, tenant, 1_000));
+
+        RegionData restoredData = RegionData.load(data.save(new CompoundTag()));
+        Region restoredCity = restoredData.region("city");
+        Region restoredProperty = restoredData.region("property");
+
+        assertNotNull(restoredCity);
+        assertEquals(750, restoredCity.taxBasisPoints());
+        assertEquals(tenant, restoredProperty.tenant());
+        assertEquals(12_345, restoredProperty.rentPriceCents());
+        assertEquals(1_000 + 14L * 24 * 60 * 60 * 1_000, restoredProperty.nextPaymentAt());
+        assertEquals(20_000, restoredData.fallbackBalanceCents(tenant));
+        assertEquals(14L * 24 * 60 * 60 * 1_000, restoredData.rentPeriodMillis());
+        assertEquals(2L * 24 * 60 * 60 * 1_000, restoredData.warningMillis());
+        assertEquals(4L * 24 * 60 * 60 * 1_000, restoredData.graceMillis());
+    }
+
+    @Test
+    void activeRentalPreventsDeletingPropertyOrItsCity() {
+        UUID owner = UUID.randomUUID();
+        UUID tenant = UUID.randomUUID();
+        RegionData data = new RegionData();
+        Region city = new Region(
+                "city",
+                Region.Type.CITY,
+                "minecraft:overworld",
+                null,
+                owner,
+                new Cuboid(0, -64, 0, 20, 319, 20)
+        );
+        Region property = new Region(
+                "property",
+                Region.Type.PROPERTY,
+                "minecraft:overworld",
+                "city",
+                owner,
+                new Cuboid(1, 60, 1, 4, 70, 4)
+        );
+        property.setRentPriceCents(1_000);
+        assertTrue(data.create(city));
+        assertTrue(data.create(property));
+        assertTrue(data.applyForRental(property.id(), tenant));
+        assertTrue(data.approveRental(property.id(), owner, tenant, 1_000));
+
+        assertFalse(data.canDelete(property.id()));
+        assertFalse(data.canDelete(city.id()));
+        assertEquals(0, data.delete(property.id()));
+        assertNotNull(data.region(property.id()));
+    }
 }

@@ -6,27 +6,46 @@ import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtUtils;
 import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.saveddata.SavedData;
 
 import java.util.Collection;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
 public final class RegionData extends SavedData {
     private static final String DATA_NAME = "cityregions_realestate";
+    private static final System.Logger LOGGER = System.getLogger(RegionData.class.getName());
+    public static final long DEFAULT_RENT_PERIOD_MILLIS = 7L * 24 * 60 * 60 * 1_000;
+    public static final long DEFAULT_WARNING_MILLIS = 3L * 24 * 60 * 60 * 1_000;
+    public static final long DEFAULT_GRACE_MILLIS = 3L * 24 * 60 * 60 * 1_000;
+    public static final int MAX_RENTAL_SNAPSHOTS = 100_000;
+    private static final int ROLLBACKS_PER_TICK = 128;
+    private static final ThreadLocal<Boolean> RESTORING_BLOCKS = ThreadLocal.withInitial(() -> false);
+    private static volatile boolean anyActiveRentals;
 
     private final Map<String, Region> regions = new LinkedHashMap<>();
     private final Map<UUID, BlockPos[]> selections = new HashMap<>();
     private final Map<UUID, Integer> playerLevels = new HashMap<>();
+    private final Map<UUID, Long> fallbackBalances = new HashMap<>();
     private final Set<String> normalizedCityDimensions = new HashSet<>();
+    private final List<Region> activeRentalRegions = new ArrayList<>();
+    private long rentPeriodMillis = DEFAULT_RENT_PERIOD_MILLIS;
+    private long warningMillis = DEFAULT_WARNING_MILLIS;
+    private long graceMillis = DEFAULT_GRACE_MILLIS;
 
     public static RegionData get(ServerLevel level) {
         RegionData data = level.getServer().overworld().getDataStorage()
                 .computeIfAbsent(RegionData::load, RegionData::new, DATA_NAME);
+        anyActiveRentals = !data.activeRentalRegions.isEmpty();
         data.normalizeCityZones(
                 level.dimension().location().toString(),
                 level.getMinBuildHeight(),
@@ -70,7 +89,7 @@ public final class RegionData extends SavedData {
     }
 
     public boolean hasPropertyAddress(String cityId, String streetName, String houseNumber, String unitName) {
-        if (streetName.isBlank() || houseNumber.isBlank() || unitName.isBlank()) {
+        if (cityId == null || streetName.isBlank() || houseNumber.isBlank() || unitName.isBlank()) {
             return false;
         }
         return regions.values().stream()
@@ -85,16 +104,197 @@ public final class RegionData extends SavedData {
         if (regions.containsKey(region.id())) {
             return false;
         }
+        if (region.type() == Region.Type.PROPERTY
+                && hasPropertyAddress(
+                        region.parentCityId(),
+                        region.streetName(),
+                        region.houseNumber(),
+                        region.unitName()
+                )) {
+            return false;
+        }
         regions.put(region.id(), region);
         setDirty();
         return true;
     }
 
+    public long rentPeriodMillis() {
+        return rentPeriodMillis;
+    }
+
+    public long warningMillis() {
+        return warningMillis;
+    }
+
+    public long graceMillis() {
+        return graceMillis;
+    }
+
+    public boolean setRentalTerms(long periodMillis, long warningMillis, long graceMillis) {
+        long day = 24L * 60 * 60 * 1_000;
+        if (periodMillis < day || periodMillis > 365 * day
+                || warningMillis < 0 || warningMillis >= periodMillis
+                || graceMillis < 0 || graceMillis > 30 * day) {
+            return false;
+        }
+        this.rentPeriodMillis = periodMillis;
+        this.warningMillis = warningMillis;
+        this.graceMillis = graceMillis;
+        setDirty();
+        return true;
+    }
+
+    public long fallbackBalanceCents(UUID player) {
+        return fallbackBalances.getOrDefault(player, 0L);
+    }
+
+    public boolean setFallbackBalanceCents(UUID player, long amountCents) {
+        if (amountCents < 0 || amountCents > 9_000_000_000_000_000L) {
+            return false;
+        }
+        fallbackBalances.put(player, amountCents);
+        setDirty();
+        return true;
+    }
+
+    public boolean applyForRental(String propertyId, UUID player) {
+        Region property = regions.get(propertyId);
+        if (property == null || property.type() != Region.Type.PROPERTY
+                || property.rentPriceCents() <= 0 || property.rollingBack()
+                || property.tenant() != null || property.owner().equals(player)) {
+            return false;
+        }
+        if (!property.applyForRental(player)) {
+            return false;
+        }
+        setDirty();
+        return true;
+    }
+
+    public boolean approveRental(String propertyId, UUID owner, UUID applicant, long nowMillis) {
+        Region property = regions.get(propertyId);
+        if (property == null || property.type() != Region.Type.PROPERTY
+                || !property.owner().equals(owner)
+                || !property.rentalApplicants().contains(applicant)
+                || property.tenant() != null || property.rollingBack()) {
+            return false;
+        }
+        if (!property.startRental(applicant, nowMillis + rentPeriodMillis)) {
+            return false;
+        }
+        activeRentalRegions.add(property);
+        anyActiveRentals = true;
+        setDirty();
+        return true;
+    }
+
+    public boolean rejectRental(String propertyId, UUID owner, UUID applicant) {
+        Region property = regions.get(propertyId);
+        if (property == null || !property.owner().equals(owner)
+                || !property.removeRentalApplicant(applicant)) {
+            return false;
+        }
+        setDirty();
+        return true;
+    }
+
+    public boolean beginRentalRollback(String propertyId, UUID actor) {
+        Region property = regions.get(propertyId);
+        if (property == null || property.type() != Region.Type.PROPERTY || property.tenant() == null
+                || !(property.owner().equals(actor) || property.tenant().equals(actor))) {
+            return false;
+        }
+        property.beginRentalRollback();
+        activeRentalRegions.remove(property);
+        anyActiveRentals = !activeRentalRegions.isEmpty();
+        if (property.rentalSnapshotCount() == 0) {
+            property.finishRentalRollback();
+        }
+        setDirty();
+        return true;
+    }
+
+    public Region rentedPropertyAt(BlockPos pos, String dimension) {
+        for (Region property : activeRentalRegions) {
+            if (property.dimension().equals(dimension) && property.contains(pos)) {
+                return property;
+            }
+        }
+        return null;
+    }
+
+    public boolean recordRentalBlockChange(
+            ServerLevel level,
+            BlockPos pos,
+            BlockState originalState,
+            BlockEntity originalBlockEntity
+    ) {
+        if (RESTORING_BLOCKS.get() || activeRentalRegions.isEmpty()) {
+            return true;
+        }
+        Region property = rentedPropertyAt(pos, level.dimension().location().toString());
+        if (property == null) {
+            return true;
+        }
+        if (property.hasRentalSnapshot(pos)) {
+            return true;
+        }
+        if (!property.recordRentalSnapshot(
+                pos,
+                originalState,
+                originalBlockEntity,
+                MAX_RENTAL_SNAPSHOTS
+        )) {
+            if (property.markSnapshotLimitReached()) {
+                setDirty();
+                LOGGER.log(
+                        System.Logger.Level.WARNING,
+                        "Rental snapshot limit reached for property " + property.id()
+                );
+                notifySnapshotLimit(level, property.tenant());
+                notifySnapshotLimit(level, property.owner());
+            }
+            return false;
+        }
+        setDirty();
+        return true;
+    }
+
+    public void processRentalRollbacks(ServerLevel level) {
+        String dimension = level.dimension().location().toString();
+        int restored = 0;
+        for (Region property : regions.values()) {
+            if (!property.rollingBack() || !property.dimension().equals(dimension)) {
+                continue;
+            }
+            for (RentalBlockSnapshot snapshot : property.rentalSnapshots()) {
+                if (restored >= ROLLBACKS_PER_TICK) {
+                    return;
+                }
+                level.getChunkAt(snapshot.pos());
+                RESTORING_BLOCKS.set(true);
+                try {
+                    snapshot.restore(level);
+                } finally {
+                    RESTORING_BLOCKS.set(false);
+                }
+                property.removeRentalSnapshot(snapshot.pos());
+                restored++;
+            }
+            if (property.rentalSnapshotCount() == 0) {
+                property.finishRentalRollback();
+            }
+        }
+        if (restored > 0) {
+            setDirty();
+        }
+    }
+
     public int delete(String id) {
-        Region region = regions.remove(id);
-        if (region == null) {
+        if (!canDelete(id)) {
             return 0;
         }
+        Region region = regions.remove(id);
         int deletedCount = 1;
         if (region.type() == Region.Type.CITY) {
             int before = regions.size();
@@ -104,6 +304,20 @@ public final class RegionData extends SavedData {
         }
         setDirty();
         return deletedCount;
+    }
+
+    public boolean canDelete(String id) {
+        Region region = regions.get(id);
+        if (region == null || region.tenant() != null || region.rollingBack()
+                || region.rentalSnapshotCount() > 0) {
+            return false;
+        }
+        return region.type() != Region.Type.CITY || regions.values().stream()
+                .filter(candidate -> candidate.type() == Region.Type.PROPERTY)
+                .filter(candidate -> id.equals(candidate.parentCityId()))
+                .noneMatch(candidate -> candidate.tenant() != null
+                        || candidate.rollingBack()
+                        || candidate.rentalSnapshotCount() > 0);
     }
 
     public boolean merge(String id, Cuboid zone) {
@@ -194,6 +408,18 @@ public final class RegionData extends SavedData {
             selectionTags.add(entry);
         });
         tag.put("selections", selectionTags);
+
+        ListTag balanceTags = new ListTag();
+        fallbackBalances.forEach((uuid, balance) -> {
+            CompoundTag entry = new CompoundTag();
+            entry.putUUID("player", uuid);
+            entry.putLong("balanceCents", balance);
+            balanceTags.add(entry);
+        });
+        tag.put("fallbackBalances", balanceTags);
+        tag.putLong("rentPeriodMillis", rentPeriodMillis);
+        tag.putLong("warningMillis", warningMillis);
+        tag.putLong("graceMillis", graceMillis);
         return tag;
     }
 
@@ -222,6 +448,56 @@ public final class RegionData extends SavedData {
             }
             data.selections.put(entry.getUUID("player"), points);
         }
+        ListTag balanceTags = tag.getList("fallbackBalances", Tag.TAG_COMPOUND);
+        for (int i = 0; i < balanceTags.size(); i++) {
+            CompoundTag entry = balanceTags.getCompound(i);
+            long balance = entry.getLong("balanceCents");
+            if (balance >= 0) {
+                data.fallbackBalances.put(entry.getUUID("player"), balance);
+            }
+        }
+        data.rentPeriodMillis = tag.contains("rentPeriodMillis")
+                ? tag.getLong("rentPeriodMillis") : DEFAULT_RENT_PERIOD_MILLIS;
+        data.warningMillis = tag.contains("warningMillis")
+                ? tag.getLong("warningMillis") : DEFAULT_WARNING_MILLIS;
+        data.graceMillis = tag.contains("graceMillis")
+                ? tag.getLong("graceMillis") : DEFAULT_GRACE_MILLIS;
+        if (data.rentPeriodMillis < 24L * 60 * 60 * 1_000
+                || data.rentPeriodMillis > 365L * 24 * 60 * 60 * 1_000
+                || data.warningMillis < 0 || data.warningMillis >= data.rentPeriodMillis
+                || data.graceMillis < 0 || data.graceMillis > 30L * 24 * 60 * 60 * 1_000) {
+            data.rentPeriodMillis = DEFAULT_RENT_PERIOD_MILLIS;
+            data.warningMillis = DEFAULT_WARNING_MILLIS;
+            data.graceMillis = DEFAULT_GRACE_MILLIS;
+        }
+        data.activeRentalRegions.addAll(data.regions.values().stream()
+                .filter(region -> region.type() == Region.Type.PROPERTY)
+                .filter(region -> region.tenant() != null && !region.rollingBack())
+                .toList());
         return data;
+    }
+
+    public static boolean isRestoringBlocks() {
+        return RESTORING_BLOCKS.get();
+    }
+
+    public static boolean hasActiveRentals() {
+        return anyActiveRentals;
+    }
+
+    private static void notifySnapshotLimit(ServerLevel level, UUID recipient) {
+        if (recipient == null) {
+            return;
+        }
+        ServerPlayer player = level.getServer().getPlayerList().getPlayer(recipient);
+        if (player != null) {
+            player.sendSystemMessage(net.minecraft.network.chat.Component.translatable(
+                    "economy.cityregions_realestate.snapshot_limit"
+            ));
+        }
+    }
+
+    public static void clearActiveRentalFlag() {
+        anyActiveRentals = false;
     }
 }

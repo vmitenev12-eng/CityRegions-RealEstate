@@ -5,7 +5,10 @@
   "compatibilityLevel": "JAVA_17",
   "refmap": "cityregions.refmap.json",
   "mixins": [
-    "LittleTilesActionHandlerMixin"
+    "LittleTilesActionHandlerMixin",
+    "RentalBlockChangeMixin",
+    "CompoundContainerAccessor",
+    "RentalContainerMenuMixin"
   ],
   "injectors": {
     "defaultRequire": 1

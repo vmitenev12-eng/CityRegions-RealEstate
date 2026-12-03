@@ -24,6 +24,7 @@ public final class RegionManagementScreen extends Screen {
     private static final String LEGACY_UNIT_PREFIX = "\u0000legacy-unit:";
 
     private final List<RegionInfo> regions;
+    private final boolean canManage;
     private String selectedId = "";
     private String selectedCityId = "";
     private View view = View.CITIES;
@@ -37,9 +38,15 @@ public final class RegionManagementScreen extends Screen {
     private String selectedHouse = "";
     private String selectedUnit = "";
 
-    private RegionManagementScreen(List<RegionInfo> regions, String selectedId, boolean detailsScreen) {
+    private RegionManagementScreen(
+            List<RegionInfo> regions,
+            String selectedId,
+            boolean detailsScreen,
+            boolean canManage
+    ) {
         super(Component.translatable("gui.cityregions_realestate.title"));
         this.regions = List.copyOf(regions);
+        this.canManage = canManage;
         RegionInfo selected = regionById(selectedId);
         if (selected != null) {
             this.selectedId = selected.id();
@@ -54,12 +61,21 @@ public final class RegionManagementScreen extends Screen {
     }
 
     public static void open(List<RegionInfo> regions, String selectedId) {
-        open(regions, selectedId, false);
+        open(regions, selectedId, false, true);
     }
 
     public static void open(List<RegionInfo> regions, String selectedId, boolean detailsScreen) {
+        open(regions, selectedId, detailsScreen, true);
+    }
+
+    public static void open(
+            List<RegionInfo> regions,
+            String selectedId,
+            boolean detailsScreen,
+            boolean canManage
+    ) {
         net.minecraft.client.Minecraft.getInstance().setScreen(
-                new RegionManagementScreen(regions, selectedId, detailsScreen)
+                new RegionManagementScreen(regions, selectedId, detailsScreen, canManage)
         );
     }
 
@@ -209,29 +225,39 @@ public final class RegionManagementScreen extends Screen {
         if (selected == null) {
             return;
         }
-        int sideButtonWidth = buttonWidth(72);
+        if (canManage) {
+            int sideButtonWidth = buttonWidth(72);
+            addRenderableWidget(Button.builder(
+                    Component.translatable("gui.cityregions_realestate.access"),
+                    button -> RegionNetwork.requestAccessRefresh(selected.id())
+            ).bounds(left + sideButtonWidth + 12, top + 22,
+                    Math.max(40, panelWidth - sideButtonWidth * 2 - 24), 20).build());
+            addRenderableWidget(Button.builder(
+                    Component.translatable("gui.cityregions_realestate.delete"),
+                    button -> {
+                        view = View.DELETE_CONFIRMATION;
+                        rebuildRegionWidgets();
+                    }
+            ).bounds(left + panelWidth - sideButtonWidth - 8, top + 22, sideButtonWidth, 20).build());
+        }
+
+        int actionY = top + (canManage ? 46 : 22);
+        int actionWidth = canManage ? (panelWidth - 30) / 2 : panelWidth - 20;
+        if (canManage) {
+            addRenderableWidget(Button.builder(
+                    Component.translatable("gui.cityregions_realestate.merge_zone"),
+                    button -> RegionNetwork.requestMergeSelection(selected.id())
+            ).bounds(left + 10, actionY, actionWidth, 20).build());
+        }
         addRenderableWidget(Button.builder(
-                Component.translatable("gui.cityregions_realestate.access"),
-                button -> RegionNetwork.requestAccessRefresh(selected.id())
-        ).bounds(left + sideButtonWidth + 12, top + 22,
-                Math.max(40, panelWidth - sideButtonWidth * 2 - 24), 20).build());
-        addRenderableWidget(Button.builder(
-                Component.translatable("gui.cityregions_realestate.delete"),
-                button -> {
-                    view = View.DELETE_CONFIRMATION;
-                    rebuildRegionWidgets();
-                }
-        ).bounds(left + panelWidth - sideButtonWidth - 8, top + 22, sideButtonWidth, 20).build());
-        addRenderableWidget(Button.builder(
-                Component.translatable("gui.cityregions_realestate.merge_zone"),
-                button -> RegionNetwork.requestMergeSelection(selected.id())
-        ).bounds(left + sideButtonWidth + 12, top + 46,
-                Math.max(40, panelWidth - sideButtonWidth * 2 - 24), 20).build());
+                Component.translatable("economy.cityregions_realestate.open_rental"),
+                button -> RegionNetwork.requestOpenRental(selected.id())
+        ).bounds(left + (canManage ? actionWidth + 20 : 10), actionY, actionWidth, 20).build());
 
         boolean compact = panelHeight < 220;
         int flagsTop = compact ? top + panelHeight - 72 : top + 178;
         int flagWidth = (panelWidth - 30) / 2;
-        for (Region.Flag flag : Region.Flag.values()) {
+        for (Region.Flag flag : canManage ? Region.Flag.values() : new Region.Flag[0]) {
             int ordinal = flag.ordinal();
             int row = ordinal / 2;
             int column = ordinal % 2;

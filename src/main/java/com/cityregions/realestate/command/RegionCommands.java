@@ -1,5 +1,6 @@
 package com.cityregions.realestate.command;
 
+import com.cityregions.realestate.economy.EconomyService;
 import com.cityregions.realestate.item.ModItems;
 import com.cityregions.realestate.network.RegionNetwork;
 import com.cityregions.realestate.permission.PermissionLevels;
@@ -8,6 +9,7 @@ import com.cityregions.realestate.region.Region;
 import com.cityregions.realestate.region.RegionData;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.BoolArgumentType;
+import com.mojang.brigadier.arguments.DoubleArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import net.minecraft.commands.CommandSourceStack;
@@ -19,6 +21,8 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 
 import java.util.Collection;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 
 public final class RegionCommands {
     private RegionCommands() {
@@ -118,6 +122,26 @@ public final class RegionCommands {
                                                 IntegerArgumentType.getInteger(context, "level")
                                         ))))));
         dispatcher.register(Commands.literal("cregion")
+                .then(Commands.literal("balance")
+                        .executes(context -> showBalance(context.getSource().getPlayerOrException()))
+                        .then(Commands.literal("set")
+                                .requires(source -> source.hasPermission(2) && !EconomyService.usesPtm2())
+                                .then(Commands.argument("player", GameProfileArgument.gameProfile())
+                                        .then(Commands.argument(
+                                                        "amount",
+                                                        DoubleArgumentType.doubleArg(0, 1_000_000_000)
+                                                )
+                                                .executes(context -> setFallbackBalance(
+                                                        context.getSource(),
+                                                        GameProfileArgument.getGameProfiles(context, "player"),
+                                                        DoubleArgumentType.getDouble(context, "amount")
+                                                ))
+                                        )
+                                )
+                        )
+                )
+        );
+        dispatcher.register(Commands.literal("cregion")
                 .then(Commands.literal("owner")
                         .requires(PermissionLevels::canManageRegions)
                         .then(Commands.argument("id", StringArgumentType.word())
@@ -127,6 +151,44 @@ public final class RegionCommands {
                                                 StringArgumentType.getString(context, "id"),
                                                 GameProfileArgument.getGameProfiles(context, "player")
                                         ))))));
+    }
+
+    private static int showBalance(ServerPlayer player) {
+        EconomyService.balanceCents(player.serverLevel(), player.getUUID()).ifPresentOrElse(
+                balance -> player.sendSystemMessage(Component.translatable(
+                        "economy.cityregions_realestate.balance",
+                        balance / 100.0
+                )),
+                () -> player.sendSystemMessage(Component.translatable(
+                        "economy.cityregions_realestate.account_missing"
+                ))
+        );
+        return 1;
+    }
+
+    private static int setFallbackBalance(
+            CommandSourceStack source,
+            Collection<com.mojang.authlib.GameProfile> profiles,
+            double amount
+    ) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        long balanceCents = BigDecimal.valueOf(amount)
+                .movePointRight(2)
+                .setScale(0, RoundingMode.HALF_UP)
+                .longValueExact();
+        RegionData data = RegionData.get(source.getLevel());
+        int updated = 0;
+        for (com.mojang.authlib.GameProfile profile : profiles) {
+            if (profile.getId() != null && data.setFallbackBalanceCents(profile.getId(), balanceCents)) {
+                updated++;
+            }
+        }
+        int updatedCount = updated;
+        source.sendSuccess(() -> Component.translatable(
+                "economy.cityregions_realestate.balance_set",
+                updatedCount,
+                balanceCents / 100.0
+        ), true);
+        return updated;
     }
 
     public static int giveWand(ServerPlayer player) {
@@ -307,13 +369,20 @@ public final class RegionCommands {
     private static int setOwner(CommandSourceStack source, String id, Collection<com.mojang.authlib.GameProfile> profiles)
             throws com.mojang.brigadier.exceptions.CommandSyntaxException {
         ServerPlayer player = source.getPlayerOrException();
-        Region region = RegionData.get(player.serverLevel()).region(id);
+        RegionData data = RegionData.get(player.serverLevel());
+        Region region = data.region(id);
         if (region == null || region.type() != Region.Type.PROPERTY || profiles.size() != 1) {
             source.sendFailure(Component.literal("Укажите один существующий регион недвижимости и одного игрока."));
             return 0;
         }
+        if (region.tenant() != null || region.rollingBack()) {
+            source.sendFailure(Component.translatable(
+                    "economy.cityregions_realestate.owner_change_denied"
+            ));
+            return 0;
+        }
         region.setOwner(profiles.iterator().next().getId());
-        RegionData.get(player.serverLevel()).setDirty();
+        data.setDirty();
         source.sendSuccess(() -> Component.literal("Владелец объекта обновлен."), true);
         return 1;
     }

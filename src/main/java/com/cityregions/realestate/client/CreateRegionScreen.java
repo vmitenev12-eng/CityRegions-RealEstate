@@ -15,11 +15,13 @@ import net.minecraftforge.api.distmarker.OnlyIn;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Consumer;
 
 @OnlyIn(Dist.CLIENT)
 public final class CreateRegionScreen extends Screen {
     private static final int MAX_PANEL_WIDTH = 460;
     private static final int MAX_PANEL_HEIGHT = 292;
+    private static final int ADDRESS_CHOICE_PAGE_LIMIT = 8;
 
     private final Cuboid selection;
     private final List<String> cities;
@@ -37,7 +39,8 @@ public final class CreateRegionScreen extends Screen {
     private Button submitButton;
     private Button streetSuggestionButton;
     private Button houseSuggestionButton;
-    private Button unitSuggestionButton;
+    private AddressField addressSelection;
+    private int addressPage;
     private String pendingId = "";
     private String pendingStreet = "";
     private String pendingHouse = "";
@@ -69,6 +72,11 @@ public final class CreateRegionScreen extends Screen {
         left = (width - panelWidth) / 2;
         top = (height - panelHeight) / 2;
 
+        if (addressSelection != null) {
+            buildAddressChoices();
+            return;
+        }
+
         idInput = new EditBox(font, left + 14, top + 50, panelWidth - 28, 20,
                 Component.translatable("gui.cityregions_realestate.region_id"));
         idInput.setMaxLength(64);
@@ -95,21 +103,20 @@ public final class CreateRegionScreen extends Screen {
                     110,
                     64,
                     value -> streetInput = value,
-                    this::streetChoices
+                    AddressField.STREET
             );
             houseSuggestionButton = addAddressField(
                     pendingHouse,
                     140,
                     24,
                     value -> houseInput = value,
-                    this::houseChoices
+                    AddressField.HOUSE
             );
-            unitSuggestionButton = addAddressField(
+            unitInput = addAddressInput(
                     pendingUnit,
                     170,
                     32,
-                    value -> unitInput = value,
-                    this::unitChoices
+                    value -> unitInput = value
             );
         }
 
@@ -136,7 +143,6 @@ public final class CreateRegionScreen extends Screen {
             });
             unitInput.setResponder(ignored -> {
                 updateSubmitButton();
-                updateSuggestionButtons();
             });
         }
         updateSubmitButton();
@@ -149,36 +155,116 @@ public final class CreateRegionScreen extends Screen {
             int rowY,
             int maxLength,
             java.util.function.Consumer<EditBox> inputConsumer,
-            java.util.function.Supplier<List<String>> choicesSupplier
+            AddressField field
     ) {
         int selectorWidth = Math.min(140, Math.max(64, (panelWidth - 38) / 3));
         int inputWidth = Math.max(36, panelWidth - selectorWidth - 34);
-        EditBox input = new EditBox(font, left + 14, top + rowY, inputWidth, 20, Component.empty());
-        input.setMaxLength(maxLength);
-        input.setValue(value);
-        addRenderableWidget(input);
-        inputConsumer.accept(input);
+        addAddressInput(value, rowY, maxLength, inputWidth, inputConsumer);
 
         Button selectExisting = Button.builder(
                 Component.translatable("gui.cityregions_realestate.select_existing"),
-                button -> cycleValue(input, choicesSupplier.get())
+                button -> openAddressChoices(field)
         ).bounds(left + panelWidth - selectorWidth - 14, top + rowY, selectorWidth, 20).build();
         addRenderableWidget(selectExisting);
         return selectExisting;
     }
 
-    private void cycleValue(EditBox input, List<String> choices) {
-        if (choices.isEmpty()) {
-            return;
-        }
-        int currentIndex = -1;
-        for (int i = 0; i < choices.size(); i++) {
-            if (choices.get(i).equalsIgnoreCase(input.getValue().trim())) {
-                currentIndex = i;
+    private EditBox addAddressInput(
+            String value,
+            int rowY,
+            int maxLength,
+            Consumer<EditBox> inputConsumer
+    ) {
+        return addAddressInput(value, rowY, maxLength, panelWidth - 28, inputConsumer);
+    }
+
+    private EditBox addAddressInput(
+            String value,
+            int rowY,
+            int maxLength,
+            int inputWidth,
+            Consumer<EditBox> inputConsumer
+    ) {
+        EditBox input = new EditBox(font, left + 14, top + rowY, inputWidth, 20, Component.empty());
+        input.setMaxLength(maxLength);
+        input.setFilter(candidate -> candidate.chars().noneMatch(Character::isISOControl));
+        input.setValue(value);
+        addRenderableWidget(input);
+        inputConsumer.accept(input);
+        return input;
+    }
+
+    private void openAddressChoices(AddressField field) {
+        saveFieldValues();
+        addressSelection = field;
+        addressPage = 0;
+        rebuildWidgets();
+    }
+
+    private void buildAddressChoices() {
+        List<String> choices = addressChoices();
+        int pageSize = Math.max(1, Math.min(ADDRESS_CHOICE_PAGE_LIMIT, (panelHeight - 108) / 22));
+        int pageCount = (choices.size() + pageSize - 1) / pageSize;
+        addressPage = Math.min(addressPage, Math.max(0, pageCount - 1));
+
+        addRenderableWidget(Button.builder(
+                Component.translatable("gui.cityregions_realestate.back"),
+                button -> {
+                    addressSelection = null;
+                    rebuildWidgets();
+                }
+        ).bounds(left + 8, top + 22, Math.min(72, panelWidth - 16), 20).build());
+
+        for (int row = 0; row < pageSize; row++) {
+            int index = addressPage * pageSize + row;
+            if (index >= choices.size()) {
                 break;
             }
+            String choice = choices.get(index);
+            addRenderableWidget(Button.builder(
+                    Component.literal(font.plainSubstrByWidth(choice, panelWidth - 36)),
+                    button -> selectAddressChoice(choice)
+            ).bounds(left + 10, top + 48 + row * 22, panelWidth - 20, 20).build());
         }
-        input.setValue(choices.get((currentIndex + 1) % choices.size()));
+
+        int paginationY = top + panelHeight - 30;
+        int buttonWidth = Math.max(40, (panelWidth - 28) / 2);
+        if (addressPage > 0) {
+            addRenderableWidget(Button.builder(
+                    Component.translatable("gui.cityregions_realestate.previous"),
+                    button -> {
+                        addressPage--;
+                        rebuildWidgets();
+                    }
+            ).bounds(left + 10, paginationY, buttonWidth, 20).build());
+        }
+        if (addressPage + 1 < pageCount) {
+            addRenderableWidget(Button.builder(
+                    Component.translatable("gui.cityregions_realestate.next"),
+                    button -> {
+                        addressPage++;
+                        rebuildWidgets();
+                    }
+            ).bounds(left + panelWidth - buttonWidth - 10, paginationY, buttonWidth, 20).build());
+        }
+    }
+
+    private void selectAddressChoice(String choice) {
+        if (addressSelection == AddressField.STREET) {
+            pendingStreet = choice;
+            pendingHouse = "";
+            pendingUnit = "";
+        } else if (addressSelection == AddressField.HOUSE) {
+            pendingHouse = choice;
+            pendingUnit = "";
+        }
+        addressSelection = null;
+        addressPage = 0;
+        rebuildWidgets();
+    }
+
+    private List<String> addressChoices() {
+        return addressSelection == AddressField.STREET ? streetChoices() : houseChoices();
     }
 
     private List<String> streetChoices() {
@@ -198,20 +284,6 @@ public final class CreateRegionScreen extends Screen {
                 .filter(suggestion -> suggestion.cityId().equals(cityId)
                         && suggestion.streetName().equalsIgnoreCase(street))
                 .map(AddressSuggestion::houseNumber)
-                .distinct()
-                .sorted(NaturalStringComparator.INSTANCE)
-                .toList();
-    }
-
-    private List<String> unitChoices() {
-        String cityId = selectedCityId();
-        String street = streetInput == null ? pendingStreet.trim() : streetInput.getValue().trim();
-        String house = houseInput == null ? pendingHouse.trim() : houseInput.getValue().trim();
-        return addressSuggestions.stream()
-                .filter(suggestion -> suggestion.cityId().equals(cityId)
-                        && suggestion.streetName().equalsIgnoreCase(street)
-                        && suggestion.houseNumber().equalsIgnoreCase(house))
-                .map(AddressSuggestion::unitName)
                 .distinct()
                 .sorted(NaturalStringComparator.INSTANCE)
                 .toList();
@@ -249,15 +321,28 @@ public final class CreateRegionScreen extends Screen {
                 && streetInput != null && !streetInput.getValue().isBlank()
                 && houseInput != null && !houseInput.getValue().isBlank()
                 && unitInput != null && !unitInput.getValue().isBlank());
-        submitButton.active = !idInput.getValue().isBlank() && hasAddress;
+        submitButton.active = !idInput.getValue().isBlank() && hasAddress && !hasDuplicateAddress();
     }
 
     private void updateSuggestionButtons() {
         if (streetSuggestionButton != null) {
             streetSuggestionButton.active = !streetChoices().isEmpty();
             houseSuggestionButton.active = !houseChoices().isEmpty();
-            unitSuggestionButton.active = !unitChoices().isEmpty();
         }
+    }
+
+    private boolean hasDuplicateAddress() {
+        if (type != Region.Type.PROPERTY || streetInput == null || houseInput == null || unitInput == null) {
+            return false;
+        }
+        String street = streetInput.getValue().trim();
+        String house = houseInput.getValue().trim();
+        String unit = unitInput.getValue().trim();
+        return addressSuggestions.stream()
+                .anyMatch(suggestion -> suggestion.cityId().equals(selectedCityId())
+                        && suggestion.streetName().equalsIgnoreCase(street)
+                        && suggestion.houseNumber().equalsIgnoreCase(house)
+                        && suggestion.unitName().equalsIgnoreCase(unit));
     }
 
     @Override
@@ -266,6 +351,21 @@ public final class CreateRegionScreen extends Screen {
         graphics.fill(left, top, left + panelWidth, top + panelHeight, 0xE8101722);
         graphics.renderOutline(left, top, panelWidth, panelHeight, 0xFF65758B);
         graphics.drawCenteredString(font, title, width / 2, top + 10, 0xFFFFFFFF);
+        if (addressSelection != null) {
+            Component heading = addressSelection == AddressField.STREET
+                    ? Component.translatable("gui.cityregions_realestate.choose_street")
+                    : Component.translatable(
+                            "gui.cityregions_realestate.choose_house",
+                            streetInput == null ? pendingStreet : streetInput.getValue().trim()
+                    );
+            graphics.drawString(font, heading, left + 10, top + 34, 0xFFE0E7F0);
+            if (addressChoices().isEmpty()) {
+                graphics.drawString(font, Component.translatable("gui.cityregions_realestate.empty_address_choices"),
+                        left + 12, top + 58, 0xFFD0D8E2);
+            }
+            super.render(graphics, mouseX, mouseY, partialTick);
+            return;
+        }
         graphics.drawString(font, Component.translatable("gui.cityregions_realestate.selection_bounds",
                 selection.minX(), selection.minY(), selection.minZ(),
                 selection.maxX(), selection.maxY(), selection.maxZ()), left + 14, top + 30, 0xFFD0D8E2);
@@ -286,7 +386,9 @@ public final class CreateRegionScreen extends Screen {
             graphics.drawString(font, Component.translatable("gui.cityregions_realestate.city_volume"),
                     left + 14, top + 112, 0xFFB7C2D0);
         } else {
-            graphics.drawString(font, Component.translatable("gui.cityregions_realestate.address_hint"),
+            graphics.drawString(font, Component.translatable(hasDuplicateAddress()
+                            ? "gui.cityregions_realestate.duplicate_address"
+                            : "gui.cityregions_realestate.address_hint"),
                     left + 14, top + 202, 0xFFB7C2D0);
         }
         super.render(graphics, mouseX, mouseY, partialTick);
@@ -310,5 +412,10 @@ public final class CreateRegionScreen extends Screen {
 
     private String selectedCityId() {
         return cities.get(cityIndex);
+    }
+
+    private enum AddressField {
+        STREET,
+        HOUSE
     }
 }

@@ -4,10 +4,15 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.nbt.NbtUtils;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.Container;
 
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -40,6 +45,17 @@ public final class Region {
     private final Set<UUID> members = new HashSet<>();
     private final Set<UUID> blacklist = new HashSet<>();
     private final Map<Flag, Boolean> flags = new EnumMap<>(Flag.class);
+    private final Set<UUID> rentalApplicants = new HashSet<>();
+    private final Map<BlockPos, RentalBlockSnapshot> rentalSnapshots = new LinkedHashMap<>();
+    private long rentPriceCents;
+    private int taxBasisPoints;
+    private UUID tenant;
+    private long nextPaymentAt;
+    private long graceDeadlineAt;
+    private long nextPaymentRetryAt;
+    private boolean paymentWarningSent;
+    private boolean rollingBack;
+    private boolean snapshotLimitReached;
 
     public Region(String id, Type type, String dimension, String parentCityId, UUID owner, Cuboid initialZone) {
         this(id, type, dimension, parentCityId, owner, initialZone, "", "", "");
@@ -202,6 +218,160 @@ public final class Region {
         flags.remove(flag);
     }
 
+    public long rentPriceCents() {
+        return rentPriceCents;
+    }
+
+    public boolean setRentPriceCents(long rentPriceCents) {
+        if (type != Type.PROPERTY || rentPriceCents < 0 || rentPriceCents > 1_000_000_000_000L) {
+            return false;
+        }
+        this.rentPriceCents = rentPriceCents;
+        return true;
+    }
+
+    public int taxBasisPoints() {
+        return taxBasisPoints;
+    }
+
+    public boolean setTaxBasisPoints(int taxBasisPoints) {
+        if (type != Type.CITY || taxBasisPoints < 0 || taxBasisPoints > 10_000) {
+            return false;
+        }
+        this.taxBasisPoints = taxBasisPoints;
+        return true;
+    }
+
+    public UUID tenant() {
+        return tenant;
+    }
+
+    public long nextPaymentAt() {
+        return nextPaymentAt;
+    }
+
+    public long graceDeadlineAt() {
+        return graceDeadlineAt;
+    }
+
+    public long nextPaymentRetryAt() {
+        return nextPaymentRetryAt;
+    }
+
+    public boolean paymentWarningSent() {
+        return paymentWarningSent;
+    }
+
+    public boolean rollingBack() {
+        return rollingBack;
+    }
+
+    public boolean markSnapshotLimitReached() {
+        if (snapshotLimitReached) {
+            return false;
+        }
+        snapshotLimitReached = true;
+        return true;
+    }
+
+    public Set<UUID> rentalApplicants() {
+        return Set.copyOf(rentalApplicants);
+    }
+
+    public boolean applyForRental(UUID player) {
+        if (type != Type.PROPERTY || tenant != null || owner.equals(player)
+                || rentalApplicants.size() >= 1_000) {
+            return false;
+        }
+        return rentalApplicants.add(player);
+    }
+
+    public boolean removeRentalApplicant(UUID player) {
+        return rentalApplicants.remove(player);
+    }
+
+    public boolean startRental(UUID player, long firstPaymentAt) {
+        if (type != Type.PROPERTY || tenant != null || owner.equals(player) || firstPaymentAt <= 0) {
+            return false;
+        }
+        tenant = player;
+        nextPaymentAt = firstPaymentAt;
+        graceDeadlineAt = 0;
+        nextPaymentRetryAt = 0;
+        paymentWarningSent = false;
+        snapshotLimitReached = false;
+        rentalApplicants.clear();
+        return true;
+    }
+
+    public void markPaymentWarningSent() {
+        paymentWarningSent = true;
+    }
+
+    public void markPaymentOverdue(long graceDeadlineAt, long nextRetryAt) {
+        this.graceDeadlineAt = graceDeadlineAt;
+        this.nextPaymentRetryAt = nextRetryAt;
+    }
+
+    public void markPaymentReceived(long nextPaymentAt) {
+        this.nextPaymentAt = nextPaymentAt;
+        graceDeadlineAt = 0;
+        nextPaymentRetryAt = 0;
+        paymentWarningSent = false;
+    }
+
+    public void beginRentalRollback() {
+        tenant = null;
+        nextPaymentAt = 0;
+        graceDeadlineAt = 0;
+        nextPaymentRetryAt = 0;
+        paymentWarningSent = false;
+        rentalApplicants.clear();
+        rollingBack = true;
+    }
+
+    public int rentalSnapshotCount() {
+        return rentalSnapshots.size();
+    }
+
+    public boolean hasRentalSnapshot(BlockPos pos) {
+        return rentalSnapshots.containsKey(pos);
+    }
+
+    public List<RentalBlockSnapshot> rentalSnapshots() {
+        return List.copyOf(rentalSnapshots.values());
+    }
+
+    public boolean recordRentalSnapshot(BlockPos pos, BlockState state, BlockEntity blockEntity, int limit) {
+        if (rentalSnapshots.containsKey(pos)) {
+            return true;
+        }
+        if (rentalSnapshots.size() >= limit) {
+            return false;
+        }
+        CompoundTag blockEntityTag = null;
+        if (blockEntity != null && !(blockEntity instanceof Container)) {
+            blockEntityTag = blockEntity.saveWithFullMetadata();
+            blockEntityTag.remove("Items");
+            blockEntityTag.remove("items");
+        }
+        rentalSnapshots.put(pos.immutable(), new RentalBlockSnapshot(
+                pos.immutable(),
+                NbtUtils.writeBlockState(state),
+                blockEntityTag
+        ));
+        return true;
+    }
+
+    public boolean removeRentalSnapshot(BlockPos pos) {
+        return rentalSnapshots.remove(pos) != null;
+    }
+
+    public void finishRentalRollback() {
+        rentalSnapshots.clear();
+        rollingBack = false;
+    }
+
     public CompoundTag save() {
         CompoundTag tag = new CompoundTag();
         tag.putString("id", id);
@@ -228,6 +398,25 @@ public final class Region {
         CompoundTag flagTags = new CompoundTag();
         flags.forEach((flag, value) -> flagTags.putBoolean(flag.name(), value));
         tag.put("flags", flagTags);
+        tag.putLong("rentPriceCents", rentPriceCents);
+        tag.putInt("taxBasisPoints", taxBasisPoints);
+        if (tenant != null) {
+            tag.putUUID("tenant", tenant);
+        }
+        tag.putLong("nextPaymentAt", nextPaymentAt);
+        tag.putLong("graceDeadlineAt", graceDeadlineAt);
+        tag.putLong("nextPaymentRetryAt", nextPaymentRetryAt);
+        tag.putBoolean("paymentWarningSent", paymentWarningSent);
+        tag.putBoolean("rollingBack", rollingBack);
+        tag.putBoolean("snapshotLimitReached", snapshotLimitReached);
+
+        ListTag applicantTags = new ListTag();
+        rentalApplicants.forEach(uuid -> applicantTags.add(uuidTag(uuid)));
+        tag.put("rentalApplicants", applicantTags);
+
+        ListTag snapshotTags = new ListTag();
+        rentalSnapshots.values().forEach(snapshot -> snapshotTags.add(snapshot.save()));
+        tag.put("rentalSnapshots", snapshotTags);
         return tag;
     }
 
@@ -257,6 +446,24 @@ public final class Region {
             if (flagTags.contains(flag.name())) {
                 region.flags.put(flag, flagTags.getBoolean(flag.name()));
             }
+        }
+        region.rentPriceCents = Math.max(0, Math.min(1_000_000_000_000L, tag.getLong("rentPriceCents")));
+        region.taxBasisPoints = Math.max(0, Math.min(10_000, tag.getInt("taxBasisPoints")));
+        if (tag.hasUUID("tenant")) {
+            region.tenant = tag.getUUID("tenant");
+        }
+        region.nextPaymentAt = Math.max(0, tag.getLong("nextPaymentAt"));
+        region.graceDeadlineAt = Math.max(0, tag.getLong("graceDeadlineAt"));
+        region.nextPaymentRetryAt = Math.max(0, tag.getLong("nextPaymentRetryAt"));
+        region.paymentWarningSent = tag.getBoolean("paymentWarningSent");
+        region.rollingBack = tag.getBoolean("rollingBack");
+        region.snapshotLimitReached = tag.getBoolean("snapshotLimitReached");
+
+        readUuids(tag.getList("rentalApplicants", Tag.TAG_COMPOUND), region.rentalApplicants);
+        ListTag snapshotTags = tag.getList("rentalSnapshots", Tag.TAG_COMPOUND);
+        for (int i = 0; i < snapshotTags.size(); i++) {
+            RentalBlockSnapshot snapshot = RentalBlockSnapshot.load(snapshotTags.getCompound(i));
+            region.rentalSnapshots.put(snapshot.pos(), snapshot);
         }
         return region;
     }

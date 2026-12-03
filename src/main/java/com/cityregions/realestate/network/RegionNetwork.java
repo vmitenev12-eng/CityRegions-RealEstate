@@ -6,6 +6,7 @@ import com.cityregions.realestate.permission.PermissionLevels;
 import com.cityregions.realestate.region.Cuboid;
 import com.cityregions.realestate.region.Region;
 import com.cityregions.realestate.region.RegionData;
+import com.cityregions.realestate.economy.RentalService;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
@@ -26,7 +27,7 @@ import java.util.UUID;
 import java.util.function.Supplier;
 
 public final class RegionNetwork {
-    private static final String PROTOCOL_VERSION = "5";
+    private static final String PROTOCOL_VERSION = "6";
     private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(CityRegionsMod.MOD_ID, "main"),
             () -> PROTOCOL_VERSION,
@@ -122,6 +123,80 @@ public final class RegionNetwork {
         CHANNEL.sendToServer(new GuiActionPacket(GuiAction.MERGE_SELECTION, regionId, "", -1, 0));
     }
 
+    public static void requestOpenRental(String regionId) {
+        CHANNEL.sendToServer(new GuiActionPacket(GuiAction.OPEN_RENTAL, regionId, "", -1, 0));
+    }
+
+    public static void requestSetRentPrice(String regionId, long priceCents) {
+        CHANNEL.sendToServer(new GuiActionPacket(
+                GuiAction.SET_RENT_PRICE,
+                regionId,
+                "",
+                -1,
+                0,
+                "",
+                "",
+                "",
+                priceCents,
+                0,
+                0
+        ));
+    }
+
+    public static void requestSetTaxRate(String cityId, int taxBasisPoints) {
+        CHANNEL.sendToServer(new GuiActionPacket(
+                GuiAction.SET_TAX_RATE,
+                cityId,
+                "",
+                -1,
+                0,
+                "",
+                "",
+                "",
+                taxBasisPoints,
+                0,
+                0
+        ));
+    }
+
+    public static void requestRentalApplication(String propertyId) {
+        CHANNEL.sendToServer(new GuiActionPacket(GuiAction.APPLY_RENTAL, propertyId, "", -1, 0));
+    }
+
+    public static void requestRentalDecision(String propertyId, UUID applicant, boolean accepted) {
+        CHANNEL.sendToServer(new GuiActionPacket(
+                GuiAction.DECIDE_RENTAL,
+                propertyId,
+                applicant.toString(),
+                -1,
+                accepted ? 1 : 0
+        ));
+    }
+
+    public static void requestEndRental(String propertyId) {
+        CHANNEL.sendToServer(new GuiActionPacket(GuiAction.END_RENTAL, propertyId, "", -1, 0));
+    }
+
+    public static void requestOpenEconomySettings() {
+        CHANNEL.sendToServer(new GuiActionPacket(GuiAction.OPEN_ECONOMY_SETTINGS, "", "", -1, 0));
+    }
+
+    public static void requestSetEconomySettings(long periodMillis, long warningMillis, long graceMillis) {
+        CHANNEL.sendToServer(new GuiActionPacket(
+                GuiAction.SET_ECONOMY_SETTINGS,
+                "",
+                "",
+                -1,
+                0,
+                "",
+                "",
+                "",
+                periodMillis,
+                warningMillis,
+                graceMillis
+        ));
+    }
+
     private static void sendSnapshot(ServerPlayer player, String selectedId) {
         sendSnapshot(player, selectedId, false);
     }
@@ -131,6 +206,16 @@ public final class RegionNetwork {
     }
 
     private static void sendSnapshot(ServerPlayer player, String selectedId, boolean accessScreen, boolean detailsScreen) {
+        sendSnapshot(player, selectedId, accessScreen, detailsScreen, false);
+    }
+
+    private static void sendSnapshot(
+            ServerPlayer player,
+            String selectedId,
+            boolean accessScreen,
+            boolean detailsScreen,
+            boolean rentalScreen
+    ) {
         MinecraftServer server = player.serverLevel().getServer();
         List<RegionInfo> regions = RegionData.get(player.serverLevel()).regions().stream()
                 .map(region -> RegionInfo.from(
@@ -141,8 +226,23 @@ public final class RegionNetwork {
                 .toList();
         CHANNEL.send(
                 PacketDistributor.PLAYER.with(() -> player),
-                new RegionSnapshotPacket(regions, selectedId, accessScreen, detailsScreen)
+                new RegionSnapshotPacket(
+                        regions,
+                        selectedId,
+                        accessScreen,
+                        detailsScreen,
+                        rentalScreen,
+                        PermissionLevels.canManageRegions(player.createCommandSourceStack()),
+                        false,
+                        0,
+                        0,
+                        0
+                )
         );
+    }
+
+    private static void sendRentalSnapshot(ServerPlayer player, String selectedId) {
+        sendSnapshot(player, selectedId, false, false, true);
     }
 
     public enum AccessOperation {
@@ -158,8 +258,16 @@ public final class RegionNetwork {
         REFRESH_ACCESS,
         OPEN_GUI,
         OPEN_CREATE_GUI,
+        OPEN_RENTAL,
+        OPEN_ECONOMY_SETTINGS,
         CREATE_REGION,
         SET_FLAG,
+        SET_RENT_PRICE,
+        SET_TAX_RATE,
+        SET_ECONOMY_SETTINGS,
+        APPLY_RENTAL,
+        DECIDE_RENTAL,
+        END_RENTAL,
         CHANGE_ACCESS,
         DELETE_REGION,
         MERGE_SELECTION,
@@ -175,6 +283,9 @@ public final class RegionNetwork {
         private final String streetName;
         private final String houseNumber;
         private final String unitName;
+        private final long valueA;
+        private final long valueB;
+        private final long valueC;
 
         private GuiActionPacket(
                 GuiAction action,
@@ -183,7 +294,7 @@ public final class RegionNetwork {
                 int flagOrdinal,
                 int flagValue
         ) {
-            this(action, regionId, parentCityId, flagOrdinal, flagValue, "", "", "");
+            this(action, regionId, parentCityId, flagOrdinal, flagValue, "", "", "", 0, 0, 0);
         }
 
         private GuiActionPacket(
@@ -196,6 +307,23 @@ public final class RegionNetwork {
                 String houseNumber,
                 String unitName
         ) {
+            this(action, regionId, parentCityId, flagOrdinal, flagValue,
+                    streetName, houseNumber, unitName, 0, 0, 0);
+        }
+
+        private GuiActionPacket(
+                GuiAction action,
+                String regionId,
+                String parentCityId,
+                int flagOrdinal,
+                int flagValue,
+                String streetName,
+                String houseNumber,
+                String unitName,
+                long valueA,
+                long valueB,
+                long valueC
+        ) {
             this.action = action;
             this.regionId = regionId;
             this.parentCityId = parentCityId;
@@ -204,6 +332,9 @@ public final class RegionNetwork {
             this.streetName = streetName;
             this.houseNumber = houseNumber;
             this.unitName = unitName;
+            this.valueA = valueA;
+            this.valueB = valueB;
+            this.valueC = valueC;
         }
 
         private GuiActionPacket(FriendlyByteBuf buffer) {
@@ -219,6 +350,9 @@ public final class RegionNetwork {
             streetName = buffer.readUtf();
             houseNumber = buffer.readUtf();
             unitName = buffer.readUtf();
+            valueA = buffer.readLong();
+            valueB = buffer.readLong();
+            valueC = buffer.readLong();
             if (flagValue > 2) {
                 throw new IllegalArgumentException("Invalid flag value " + flagValue);
             }
@@ -233,6 +367,9 @@ public final class RegionNetwork {
             buffer.writeUtf(streetName);
             buffer.writeUtf(houseNumber);
             buffer.writeUtf(unitName);
+            buffer.writeLong(valueA);
+            buffer.writeLong(valueB);
+            buffer.writeLong(valueC);
         }
 
         private void handle(Supplier<NetworkEvent.Context> contextSupplier) {
@@ -245,7 +382,13 @@ public final class RegionNetwork {
         }
 
         private void handleFor(ServerPlayer player) {
-            if (!PermissionLevels.canManageRegions(player.createCommandSourceStack())) {
+            boolean publicAction = switch (action) {
+                case OPEN_GUI, REFRESH, OPEN_RENTAL, APPLY_RENTAL, DECIDE_RENTAL, END_RENTAL,
+                        SET_RENT_PRICE, SET_TAX_RATE -> true;
+                default -> false;
+            };
+            boolean canManage = PermissionLevels.canManageRegions(player.createCommandSourceStack());
+            if (!publicAction && !canManage) {
                 player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.permission_denied"));
                 return;
             }
@@ -255,6 +398,8 @@ public final class RegionNetwork {
                 case REFRESH_ACCESS -> sendSnapshot(player, regionId, true);
                 case OPEN_GUI -> sendSnapshot(player, "");
                 case OPEN_CREATE_GUI -> openCreateGui(player);
+                case OPEN_RENTAL -> openRentalGui(player);
+                case OPEN_ECONOMY_SETTINGS -> sendEconomySettings(player);
                 case CREATE_REGION -> createRegion(player);
                 case CHANGE_ACCESS -> changeAccess(player);
                 case DELETE_REGION -> deleteRegion(player);
@@ -264,7 +409,108 @@ public final class RegionNetwork {
                     sendSnapshot(player, regionId);
                 }
                 case SET_FLAG -> setFlag(player);
+                case SET_RENT_PRICE -> setRentPrice(player);
+                case SET_TAX_RATE -> setTaxRate(player);
+                case SET_ECONOMY_SETTINGS -> setEconomySettings(player);
+                case APPLY_RENTAL -> applyForRental(player);
+                case DECIDE_RENTAL -> decideRental(player);
+                case END_RENTAL -> endRental(player);
             }
+        }
+
+        private void openRentalGui(ServerPlayer player) {
+            Region region = RegionData.get(player.serverLevel()).region(regionId);
+            if (region == null) {
+                player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.region_missing"));
+                return;
+            }
+            sendRentalSnapshot(player, regionId);
+        }
+
+        private void sendEconomySettings(ServerPlayer player) {
+            RegionData data = RegionData.get(player.serverLevel());
+            CHANNEL.send(
+                    PacketDistributor.PLAYER.with(() -> player),
+                    RegionSnapshotPacket.operatorSettings(data.rentPeriodMillis(), data.warningMillis(), data.graceMillis())
+            );
+        }
+
+        private void setEconomySettings(ServerPlayer player) {
+            RegionData data = RegionData.get(player.serverLevel());
+            if (!data.setRentalTerms(valueA, valueB, valueC)) {
+                player.sendSystemMessage(Component.translatable("economy.cityregions_realestate.invalid_terms"));
+                return;
+            }
+            player.sendSystemMessage(Component.translatable("economy.cityregions_realestate.terms_saved"));
+            sendEconomySettings(player);
+        }
+
+        private void setRentPrice(ServerPlayer player) {
+            RegionData data = RegionData.get(player.serverLevel());
+            Region property = data.region(regionId);
+            if (property == null || property.type() != Region.Type.PROPERTY
+                    || !property.owner().equals(player.getUUID())
+                    || property.tenant() != null || property.rollingBack()
+                    || !property.setRentPriceCents(valueA)) {
+                player.sendSystemMessage(Component.translatable("economy.cityregions_realestate.rent_setting_denied"));
+                return;
+            }
+            data.setDirty();
+            player.sendSystemMessage(Component.translatable("economy.cityregions_realestate.rent_saved"));
+            sendRentalSnapshot(player, regionId);
+        }
+
+        private void setTaxRate(ServerPlayer player) {
+            RegionData data = RegionData.get(player.serverLevel());
+            Region city = data.region(regionId);
+            if (city == null || city.type() != Region.Type.CITY
+                    || !city.owner().equals(player.getUUID())
+                    || valueA < 0 || valueA > 10_000
+                    || !city.setTaxBasisPoints((int) valueA)) {
+                player.sendSystemMessage(Component.translatable("economy.cityregions_realestate.tax_setting_denied"));
+                return;
+            }
+            data.setDirty();
+            player.sendSystemMessage(Component.translatable("economy.cityregions_realestate.tax_saved"));
+            sendRentalSnapshot(player, regionId);
+        }
+
+        private void applyForRental(ServerPlayer player) {
+            if (!RentalService.apply(player, regionId)) {
+                player.sendSystemMessage(Component.translatable("economy.cityregions_realestate.application_failed"));
+                return;
+            }
+            player.sendSystemMessage(Component.translatable("economy.cityregions_realestate.application_sent"));
+            sendRentalSnapshot(player, regionId);
+        }
+
+        private void decideRental(ServerPlayer player) {
+            UUID applicant;
+            try {
+                applicant = UUID.fromString(parentCityId);
+            } catch (IllegalArgumentException exception) {
+                player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.invalid_request"));
+                return;
+            }
+            if (!RentalService.decide(player, regionId, applicant, flagValue == 1)) {
+                player.sendSystemMessage(Component.translatable("economy.cityregions_realestate.decision_failed"));
+                return;
+            }
+            player.sendSystemMessage(Component.translatable(
+                    flagValue == 1
+                            ? "economy.cityregions_realestate.rental_started"
+                            : "economy.cityregions_realestate.application_rejected"
+            ));
+            sendRentalSnapshot(player, regionId);
+        }
+
+        private void endRental(ServerPlayer player) {
+            if (!RentalService.end(player, regionId)) {
+                player.sendSystemMessage(Component.translatable("economy.cityregions_realestate.end_denied"));
+                return;
+            }
+            player.sendSystemMessage(Component.translatable("economy.cityregions_realestate.rollback_started"));
+            sendRentalSnapshot(player, regionId);
         }
 
         private void openCreateGui(ServerPlayer player) {
@@ -383,6 +629,12 @@ public final class RegionNetwork {
                 sendSnapshot(player, "");
                 return;
             }
+            if (!data.canDelete(regionId)) {
+                player.sendSystemMessage(Component.translatable(
+                        "economy.cityregions_realestate.cannot_delete_rented_region"
+                ));
+                return;
+            }
             String returnCityId = region.type() == Region.Type.PROPERTY ? region.parentCityId() : "";
             int deletedCount = data.delete(regionId);
             if (deletedCount == 0) {
@@ -455,6 +707,12 @@ public final class RegionNetwork {
                 case SET_OWNER -> {
                     if (region.type() != Region.Type.PROPERTY) {
                         player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.owner_property_only"));
+                        return;
+                    }
+                    if (region.tenant() != null || region.rollingBack()) {
+                        player.sendSystemMessage(Component.translatable(
+                                "economy.cityregions_realestate.owner_change_denied"
+                        ));
                         return;
                     }
                     region.setOwner(targetId);
@@ -593,17 +851,54 @@ public final class RegionNetwork {
         private final String selectedId;
         private final boolean accessScreen;
         private final boolean detailsScreen;
+        private final boolean rentalScreen;
+        private final boolean canManage;
+        private final boolean operatorSettingsScreen;
+        private final long rentPeriodMillis;
+        private final long warningMillis;
+        private final long graceMillis;
 
         private RegionSnapshotPacket(
                 List<RegionInfo> regions,
                 String selectedId,
                 boolean accessScreen,
-                boolean detailsScreen
+                boolean detailsScreen,
+                boolean rentalScreen,
+                boolean canManage,
+                boolean operatorSettingsScreen,
+                long rentPeriodMillis,
+                long warningMillis,
+                long graceMillis
         ) {
             this.regions = List.copyOf(regions);
             this.selectedId = selectedId;
             this.accessScreen = accessScreen;
             this.detailsScreen = detailsScreen;
+            this.rentalScreen = rentalScreen;
+            this.canManage = canManage;
+            this.operatorSettingsScreen = operatorSettingsScreen;
+            this.rentPeriodMillis = rentPeriodMillis;
+            this.warningMillis = warningMillis;
+            this.graceMillis = graceMillis;
+        }
+
+        private static RegionSnapshotPacket operatorSettings(
+                long rentPeriodMillis,
+                long warningMillis,
+                long graceMillis
+        ) {
+            return new RegionSnapshotPacket(
+                    List.of(),
+                    "",
+                    false,
+                    false,
+                    false,
+                    false,
+                    true,
+                    rentPeriodMillis,
+                    warningMillis,
+                    graceMillis
+            );
         }
 
         private RegionSnapshotPacket(FriendlyByteBuf buffer) {
@@ -619,6 +914,12 @@ public final class RegionNetwork {
             selectedId = buffer.readUtf();
             accessScreen = buffer.readBoolean();
             detailsScreen = buffer.readBoolean();
+            rentalScreen = buffer.readBoolean();
+            canManage = buffer.readBoolean();
+            operatorSettingsScreen = buffer.readBoolean();
+            rentPeriodMillis = buffer.readLong();
+            warningMillis = buffer.readLong();
+            graceMillis = buffer.readLong();
         }
 
         private void encode(FriendlyByteBuf buffer) {
@@ -627,6 +928,12 @@ public final class RegionNetwork {
             buffer.writeUtf(selectedId);
             buffer.writeBoolean(accessScreen);
             buffer.writeBoolean(detailsScreen);
+            buffer.writeBoolean(rentalScreen);
+            buffer.writeBoolean(canManage);
+            buffer.writeBoolean(operatorSettingsScreen);
+            buffer.writeLong(rentPeriodMillis);
+            buffer.writeLong(warningMillis);
+            buffer.writeLong(graceMillis);
         }
 
         private void handle(Supplier<NetworkEvent.Context> contextSupplier) {
@@ -634,13 +941,26 @@ public final class RegionNetwork {
             context.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(
                     Dist.CLIENT,
                     () -> () -> {
-                        if (accessScreen) {
+                        if (operatorSettingsScreen) {
+                            com.cityregions.realestate.client.EconomySettingsScreen.open(
+                                    rentPeriodMillis,
+                                    warningMillis,
+                                    graceMillis
+                            );
+                        } else if (accessScreen) {
                             com.cityregions.realestate.client.RegionAccessScreen.open(regions, selectedId);
+                        } else if (rentalScreen) {
+                            com.cityregions.realestate.client.RentalManagementScreen.open(
+                                    regions,
+                                    selectedId,
+                                    canManage
+                            );
                         } else {
                             com.cityregions.realestate.client.RegionManagementScreen.open(
                                     regions,
                                     selectedId,
-                                    detailsScreen
+                                    detailsScreen,
+                                    canManage
                             );
                         }
                     }
@@ -657,11 +977,20 @@ public final class RegionNetwork {
             String streetName,
             String houseNumber,
             String unitName,
+            String ownerId,
             String ownerName,
+            long rentPriceCents,
+            int taxBasisPoints,
+            String tenantId,
+            String tenantName,
+            long nextPaymentAt,
+            long graceDeadlineAt,
+            boolean rollingBack,
             int zoneCount,
             List<Integer> flags,
             List<AccessInfo> members,
-            List<AccessInfo> blacklist
+            List<AccessInfo> blacklist,
+            List<AccessInfo> rentalApplicants
     ) {
         private static RegionInfo from(Region region, MinecraftServer server, boolean includeAccessLists) {
             List<Integer> flagValues = new ArrayList<>(Region.Flag.values().length);
@@ -675,6 +1004,10 @@ public final class RegionNetwork {
                     : server.getProfileCache().get(region.owner())
                             .map(com.mojang.authlib.GameProfile::getName)
                             .orElse("");
+            UUID tenantId = region.tenant();
+            String tenantName = tenantId == null
+                    ? ""
+                    : AccessInfo.from(tenantId, server).playerName();
             List<AccessInfo> members = includeAccessLists
                     ? region.members().stream()
                             .map(id -> AccessInfo.from(id, server))
@@ -687,6 +1020,10 @@ public final class RegionNetwork {
                             .sorted(Comparator.comparing(AccessInfo::playerName))
                             .toList()
                     : List.of();
+            List<AccessInfo> applicants = region.rentalApplicants().stream()
+                    .map(id -> AccessInfo.from(id, server))
+                    .sorted(Comparator.comparing(AccessInfo::playerName))
+                    .toList();
             return new RegionInfo(
                     region.id(),
                     region.type().name(),
@@ -695,11 +1032,20 @@ public final class RegionNetwork {
                     region.streetName(),
                     region.houseNumber(),
                     region.unitName(),
+                    region.owner().toString(),
                     ownerName,
+                    region.rentPriceCents(),
+                    region.taxBasisPoints(),
+                    tenantId == null ? "" : tenantId.toString(),
+                    tenantName,
+                    region.nextPaymentAt(),
+                    region.graceDeadlineAt(),
+                    region.rollingBack(),
                     region.zones().size(),
                     List.copyOf(flagValues),
                     members,
-                    blacklist
+                    blacklist,
+                    applicants
             );
         }
 
@@ -711,12 +1057,21 @@ public final class RegionNetwork {
             buffer.writeUtf(streetName);
             buffer.writeUtf(houseNumber);
             buffer.writeUtf(unitName);
+            buffer.writeUtf(ownerId);
             buffer.writeUtf(ownerName);
+            buffer.writeLong(rentPriceCents);
+            buffer.writeInt(taxBasisPoints);
+            buffer.writeUtf(tenantId);
+            buffer.writeUtf(tenantName);
+            buffer.writeLong(nextPaymentAt);
+            buffer.writeLong(graceDeadlineAt);
+            buffer.writeBoolean(rollingBack);
             buffer.writeVarInt(zoneCount);
             buffer.writeVarInt(flags.size());
             flags.forEach(buffer::writeByte);
             writeAccessEntries(buffer, members);
             writeAccessEntries(buffer, blacklist);
+            writeAccessEntries(buffer, rentalApplicants);
         }
 
         private static RegionInfo decode(FriendlyByteBuf buffer) {
@@ -727,10 +1082,19 @@ public final class RegionNetwork {
             String streetName = buffer.readUtf();
             String houseNumber = buffer.readUtf();
             String unitName = buffer.readUtf();
+            String ownerId = buffer.readUtf();
             String ownerName = buffer.readUtf();
+            long rentPriceCents = buffer.readLong();
+            int taxBasisPoints = buffer.readInt();
+            String tenantId = buffer.readUtf();
+            String tenantName = buffer.readUtf();
+            long nextPaymentAt = buffer.readLong();
+            long graceDeadlineAt = buffer.readLong();
+            boolean rollingBack = buffer.readBoolean();
             int zoneCount = buffer.readVarInt();
             int flagCount = buffer.readVarInt();
-            if (flagCount != Region.Flag.values().length || zoneCount < 0) {
+            if (flagCount != Region.Flag.values().length || zoneCount < 0
+                    || rentPriceCents < 0 || taxBasisPoints < 0 || taxBasisPoints > 10_000) {
                 throw new IllegalArgumentException("Invalid region snapshot data");
             }
             List<Integer> flags = new ArrayList<>(flagCount);
@@ -743,6 +1107,7 @@ public final class RegionNetwork {
             }
             List<AccessInfo> members = readAccessEntries(buffer);
             List<AccessInfo> blacklist = readAccessEntries(buffer);
+            List<AccessInfo> applicants = readAccessEntries(buffer);
             return new RegionInfo(
                     id,
                     type,
@@ -751,11 +1116,20 @@ public final class RegionNetwork {
                     streetName,
                     houseNumber,
                     unitName,
+                    ownerId,
                     ownerName,
+                    rentPriceCents,
+                    taxBasisPoints,
+                    tenantId,
+                    tenantName,
+                    nextPaymentAt,
+                    graceDeadlineAt,
+                    rollingBack,
                     zoneCount,
                     List.copyOf(flags),
                     members,
-                    blacklist
+                    blacklist,
+                    applicants
             );
         }
 
