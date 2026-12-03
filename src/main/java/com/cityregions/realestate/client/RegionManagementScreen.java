@@ -12,30 +12,38 @@ import net.minecraftforge.api.distmarker.OnlyIn;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Consumer;
 
 @OnlyIn(Dist.CLIENT)
 public final class RegionManagementScreen extends Screen {
-    private static final int PANEL_WIDTH = 630;
-    private static final int PANEL_HEIGHT = 260;
-    private static final int PAGE_SIZE = 5;
+    private static final int MAX_PANEL_WIDTH = 420;
+    private static final int MAX_PANEL_HEIGHT = 260;
+    private static final int PAGE_SIZE_LIMIT = 7;
 
     private final List<RegionInfo> regions;
-    private String selectedId;
+    private String selectedId = "";
     private String selectedCityId = "";
-    private int cityPage;
-    private int propertyPage;
+    private View view = View.CITIES;
+    private int page;
     private int left;
     private int top;
+    private int panelWidth;
+    private int panelHeight;
+    private int pageSize;
 
     private RegionManagementScreen(List<RegionInfo> regions, String selectedId) {
         super(Component.translatable("gui.cityregions_realestate.title"));
         this.regions = List.copyOf(regions);
-        this.selectedId = selectedId;
         RegionInfo selected = regionById(selectedId);
         if (selected != null) {
-            selectedCityId = selected.type().equals(Region.Type.CITY.name())
-                    ? selected.id()
-                    : selected.parentCityId();
+            this.selectedId = selected.id();
+            if (selected.type().equals(Region.Type.CITY.name())) {
+                selectedCityId = selected.id();
+                view = View.PROPERTIES;
+            } else {
+                selectedCityId = selected.parentCityId();
+                view = View.DETAILS;
+            }
         }
     }
 
@@ -45,173 +53,239 @@ public final class RegionManagementScreen extends Screen {
 
     @Override
     protected void init() {
-        left = (width - PANEL_WIDTH) / 2;
-        top = (height - PANEL_HEIGHT) / 2;
-        cityPage = pageFor(cities(), selectedCityId);
-        propertyPage = pageFor(properties(), selectedId);
+        panelWidth = Math.min(MAX_PANEL_WIDTH, Math.max(0, width - 16));
+        panelHeight = Math.min(MAX_PANEL_HEIGHT, Math.max(0, height - 16));
+        left = (width - panelWidth) / 2;
+        top = (height - panelHeight) / 2;
+        pageSize = Math.max(1, Math.min(PAGE_SIZE_LIMIT, (panelHeight - 101) / 22));
+        page = pageFor(currentEntries(), selectedId);
         rebuildRegionWidgets();
     }
 
     private void rebuildRegionWidgets() {
         clearWidgets();
-        List<RegionInfo> cities = cities();
-        List<RegionInfo> properties = properties();
-        int listTop = top + 44;
-        addRegionButtons(cities, cityPage, left + 10, 125, listTop, this::selectCity);
-        addRegionButtons(properties, propertyPage, left + 145, 155, listTop, this::selectProperty);
-        addPageButtons(cities.size(), cityPage, left + 10, 125, top + 162, true);
-        addPageButtons(properties.size(), propertyPage, left + 145, 155, top + 162, false);
-
-        RegionInfo selected = selectedRegion();
-        if (selected != null) {
-            for (Region.Flag flag : Region.Flag.values()) {
-                int ordinal = flag.ordinal();
-                int row = ordinal / 2;
-                int column = ordinal % 2;
-                int buttonX = left + 310 + column * 150;
-                int buttonY = top + 139 + row * 23;
-                int value = selected.flags().get(ordinal);
-                int nextValue = switch (value) {
-                    case 2 -> 1;
-                    case 1 -> 0;
-                    default -> 2;
-                };
-                Component label = Component.translatable(
-                        "gui.cityregions_realestate.flag",
-                        Component.translatable("gui.cityregions_realestate.flag." + flag.name().toLowerCase(Locale.ROOT)),
-                        Component.translatable("gui.cityregions_realestate.value." + (value == 2 ? "default" : value == 1 ? "on" : "off"))
-                );
-                addRenderableWidget(Button.builder(label, button ->
-                        RegionNetwork.requestFlagChange(selected.id(), flag, nextValue)
-                ).bounds(buttonX, buttonY, 145, 20).build());
+        switch (view) {
+            case CITIES -> {
+                buildRegionList(cities(), this::selectCity, top + 48);
+                addFooter();
             }
+            case PROPERTIES -> buildPropertyList();
+            case DETAILS -> buildDetails();
         }
-
-        addRenderableWidget(Button.builder(
-                Component.translatable("gui.cityregions_realestate.give_wand"),
-                button -> RegionNetwork.requestWand()
-        ).bounds(left + 10, top + 230, 125, 20).build());
-        addRenderableWidget(Button.builder(
-                Component.translatable("gui.cityregions_realestate.refresh"),
-                button -> RegionNetwork.requestRefresh(selectedId)
-        ).bounds(left + 140, top + 230, 100, 20).build());
-        addRenderableWidget(Button.builder(
-                Component.translatable("gui.cityregions_realestate.close"),
-                button -> onClose()
-        ).bounds(left + 245, top + 230, 145, 20).build());
     }
 
-    private void addRegionButtons(
-            List<RegionInfo> entries,
-            int page,
-            int x,
-            int width,
-            int y,
-            java.util.function.Consumer<RegionInfo> onSelect
-    ) {
-        int start = page * PAGE_SIZE;
-        for (int row = 0; row < PAGE_SIZE && start + row < entries.size(); row++) {
-            RegionInfo region = entries.get(start + row);
-            addRenderableWidget(Button.builder(Component.literal(region.id()), button -> onSelect.accept(region))
-                    .bounds(x, y + row * 22, width, 20)
+    private void buildRegionList(List<RegionInfo> entries, Consumer<RegionInfo> onSelect, int listTop) {
+        addRegionButtons(entries, onSelect, listTop);
+        addPagination(entries, listTop + pageSize * 22 + 3);
+    }
+
+    private void buildPropertyList() {
+        addRenderableWidget(Button.builder(
+                Component.translatable("gui.cityregions_realestate.back"),
+                button -> {
+                    view = View.CITIES;
+                    selectedId = "";
+                    page = pageFor(cities(), selectedCityId);
+                    rebuildRegionWidgets();
+                }
+        ).bounds(left + 8, top + 22, buttonWidth(72), 20).build());
+        addRenderableWidget(Button.builder(
+                Component.translatable("gui.cityregions_realestate.manage_city"),
+                button -> openDetails(selectedCityId)
+        ).bounds(left + panelWidth - buttonWidth(110) - 8, top + 22, buttonWidth(110), 20).build());
+
+        List<RegionInfo> entries = properties();
+        int listTop = top + 48;
+        buildRegionList(entries, entry -> openDetails(entry.id()), listTop);
+        addFooter();
+    }
+
+    private void addRegionButtons(List<RegionInfo> entries, Consumer<RegionInfo> onSelect, int listTop) {
+        for (int row = 0; row < pageSize; row++) {
+            int index = page * pageSize + row;
+            if (index >= entries.size()) {
+                break;
+            }
+            RegionInfo entry = entries.get(index);
+            addRenderableWidget(Button.builder(Component.literal(entry.id()), button -> onSelect.accept(entry))
+                    .bounds(left + 10, listTop + row * 22, panelWidth - 20, 20)
                     .build());
         }
     }
 
-    private void addPageButtons(int entryCount, int page, int x, int width, int y, boolean cityList) {
-        int halfWidth = (width - 4) / 2;
+    private void buildDetails() {
+        RegionInfo selected = selectedRegion();
+        addRenderableWidget(Button.builder(
+                Component.translatable("gui.cityregions_realestate.back"),
+                button -> {
+                    view = View.PROPERTIES;
+                    page = pageFor(properties(), selectedId);
+                    rebuildRegionWidgets();
+                }
+        ).bounds(left + 8, top + 22, buttonWidth(72), 20).build());
+        addRenderableWidget(Button.builder(
+                Component.translatable("gui.cityregions_realestate.close"),
+                button -> onClose()
+        ).bounds(left + panelWidth - buttonWidth(72) - 8, top + 22, buttonWidth(72), 20).build());
+
+        if (selected == null) {
+            return;
+        }
+
+        boolean compact = panelHeight < 220;
+        int flagsTop = compact ? top + panelHeight - 72 : top + 146;
+        int flagWidth = (panelWidth - 30) / 2;
+        for (Region.Flag flag : Region.Flag.values()) {
+            int ordinal = flag.ordinal();
+            int row = ordinal / 2;
+            int column = ordinal % 2;
+            int value = selected.flags().get(ordinal);
+            int nextValue = switch (value) {
+                case 2 -> 1;
+                case 1 -> 0;
+                default -> 2;
+            };
+            Component label = Component.translatable(
+                    "gui.cityregions_realestate.flag",
+                    Component.translatable("gui.cityregions_realestate.flag." + flag.name().toLowerCase(Locale.ROOT)),
+                    Component.translatable("gui.cityregions_realestate.value." + (value == 2 ? "default" : value == 1 ? "on" : "off"))
+            );
+            addRenderableWidget(Button.builder(label, button ->
+                    RegionNetwork.requestFlagChange(selected.id(), flag, nextValue)
+            ).bounds(left + 10 + column * (flagWidth + 10), flagsTop + row * 22, flagWidth, 20).build());
+        }
+    }
+
+    private void addPagination(List<RegionInfo> entries, int y) {
+        int buttonWidth = Math.max(44, (panelWidth - 24) / 2);
         Button previous = Button.builder(
                 Component.translatable("gui.cityregions_realestate.previous"),
                 button -> {
-                    if (cityList) {
-                        cityPage--;
-                    } else {
-                        propertyPage--;
-                    }
+                    page--;
                     rebuildRegionWidgets();
                 }
-        ).bounds(x, y, halfWidth, 20).build();
+        ).bounds(left + 8, y, buttonWidth, 20).build();
         previous.active = page > 0;
         addRenderableWidget(previous);
 
         Button next = Button.builder(
                 Component.translatable("gui.cityregions_realestate.next"),
                 button -> {
-                    if (cityList) {
-                        cityPage++;
-                    } else {
-                        propertyPage++;
-                    }
+                    page++;
                     rebuildRegionWidgets();
                 }
-        ).bounds(x + halfWidth + 4, y, width - halfWidth - 4, 20).build();
-        next.active = (page + 1) * PAGE_SIZE < entryCount;
+        ).bounds(left + panelWidth - buttonWidth - 8, y, buttonWidth, 20).build();
+        next.active = (page + 1) * pageSize < entries.size();
         addRenderableWidget(next);
+    }
+
+    private void addFooter() {
+        int gap = 4;
+        int buttonWidth = (panelWidth - 24 - gap * 2) / 3;
+        int y = top + panelHeight - 26;
+        addRenderableWidget(Button.builder(
+                Component.translatable("gui.cityregions_realestate.wand_short"),
+                button -> RegionNetwork.requestWand()
+        ).bounds(left + 8, y, buttonWidth, 20).build());
+        addRenderableWidget(Button.builder(
+                Component.translatable("gui.cityregions_realestate.refresh"),
+                button -> RegionNetwork.requestRefresh(selectedId)
+        ).bounds(left + 8 + buttonWidth + gap, y, buttonWidth, 20).build());
+        addRenderableWidget(Button.builder(
+                Component.translatable("gui.cityregions_realestate.close"),
+                button -> onClose()
+        ).bounds(left + 8 + (buttonWidth + gap) * 2, y, buttonWidth, 20).build());
     }
 
     private void selectCity(RegionInfo city) {
         selectedCityId = city.id();
         selectedId = city.id();
-        cityPage = pageFor(cities(), selectedCityId);
-        propertyPage = 0;
+        view = View.PROPERTIES;
+        page = 0;
         rebuildRegionWidgets();
     }
 
-    private void selectProperty(RegionInfo property) {
-        selectedId = property.id();
-        propertyPage = pageFor(properties(), selectedId);
+    private void openDetails(String id) {
+        selectedId = id;
+        view = View.DETAILS;
         rebuildRegionWidgets();
     }
 
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         renderBackground(graphics);
-        graphics.fill(left, top, left + PANEL_WIDTH, top + PANEL_HEIGHT, 0xE8101722);
-        graphics.renderOutline(left, top, PANEL_WIDTH, PANEL_HEIGHT, 0xFF65758B);
-        graphics.drawCenteredString(font, title, width / 2, top + 10, 0xFFFFFFFF);
-        graphics.drawString(font, Component.translatable("gui.cityregions_realestate.cities"), left + 10, top + 28, 0xFFE0E7F0);
-        graphics.drawString(font, Component.translatable("gui.cityregions_realestate.properties"), left + 145, top + 28, 0xFFE0E7F0);
-        graphics.drawString(font, Component.translatable("gui.cityregions_realestate.details"), left + 310, top + 28, 0xFFE0E7F0);
+        graphics.fill(left, top, left + panelWidth, top + panelHeight, 0xE8101722);
+        graphics.renderOutline(left, top, panelWidth, panelHeight, 0xFF65758B);
+        graphics.drawCenteredString(font, title, width / 2, top + 7, 0xFFFFFFFF);
 
-        List<RegionInfo> cityList = cities();
-        List<RegionInfo> propertyList = properties();
-        if (cityList.isEmpty()) {
-            graphics.drawString(font, Component.translatable("gui.cityregions_realestate.empty_cities"),
-                    left + 10, top + 46, 0xFFB7C2D0);
+        if (view == View.CITIES) {
+            graphics.drawString(font, Component.translatable("gui.cityregions_realestate.cities"),
+                    left + 10, top + 31, 0xFFE0E7F0);
+            if (cities().isEmpty()) {
+                drawClipped(graphics, Component.translatable("gui.cityregions_realestate.empty_cities"),
+                        left + 12, top + 52, panelWidth - 24);
+            }
+        } else if (view == View.PROPERTIES) {
+            RegionInfo city = regionById(selectedCityId);
+            String cityName = city == null ? "" : city.id();
+            drawClipped(graphics, Component.translatable("gui.cityregions_realestate.city_heading", cityName),
+                    left + 86, top + 28, panelWidth - buttonWidth(72) - buttonWidth(110) - 32);
+            if (properties().isEmpty()) {
+                drawClipped(graphics, Component.translatable("gui.cityregions_realestate.empty_properties"),
+                        left + 12, top + 52, panelWidth - 24);
+            }
+        } else {
+            if (selectedRegion() == null) {
+                drawClipped(graphics, Component.translatable("gui.cityregions_realestate.select_region"),
+                        left + 10, top + 50, panelWidth - 20);
+            }
+            renderDetails(graphics);
         }
-        if (selectedCityId.isEmpty()) {
-            graphics.drawString(font, Component.translatable("gui.cityregions_realestate.select_city"),
-                    left + 145, top + 46, 0xFFB7C2D0);
-        } else if (propertyList.isEmpty()) {
-            graphics.drawString(font, Component.translatable("gui.cityregions_realestate.empty_properties"),
-                    left + 145, top + 46, 0xFFB7C2D0);
-        }
+        super.render(graphics, mouseX, mouseY, partialTick);
+    }
 
+    private void renderDetails(GuiGraphics graphics) {
         RegionInfo selected = selectedRegion();
         if (selected == null) {
-            graphics.drawString(font, Component.translatable("gui.cityregions_realestate.select_region"),
-                    left + 310, top + 46, 0xFFB7C2D0);
-        } else {
-            graphics.drawString(font, Component.translatable("gui.cityregions_realestate.id", selected.id()), left + 310, top + 46, 0xFFFFFFFF);
-            graphics.drawString(
-                    font,
-                    Component.translatable("gui.cityregions_realestate.type", Component.translatable("gui.cityregions_realestate.type." + selected.type().toLowerCase(Locale.ROOT))),
-                    left + 310,
-                    top + 60,
-                    0xFFD0D8E2
-            );
-            graphics.drawString(font, Component.translatable("gui.cityregions_realestate.dimension", selected.dimension()), left + 310, top + 74, 0xFFD0D8E2);
-            Component owner = selected.ownerName().isEmpty()
-                    ? Component.translatable("gui.cityregions_realestate.owner_unknown")
-                    : Component.literal(selected.ownerName());
-            graphics.drawString(font, Component.translatable("gui.cityregions_realestate.owner", owner), left + 310, top + 88, 0xFFD0D8E2);
-            graphics.drawString(font, Component.translatable("gui.cityregions_realestate.zones", selected.zoneCount()), left + 310, top + 102, 0xFFD0D8E2);
+            return;
+        }
+        boolean compact = panelHeight < 220;
+        int textWidth = panelWidth - 24;
+        int lineY = top + 48;
+        int lineStep = compact ? 11 : 13;
+        drawClipped(graphics, Component.translatable("gui.cityregions_realestate.id", selected.id()),
+                left + 12, lineY, textWidth);
+        lineY += lineStep;
+        drawClipped(graphics, Component.translatable(
+                        "gui.cityregions_realestate.type",
+                        Component.translatable("gui.cityregions_realestate.type."
+                                + selected.type().toLowerCase(Locale.ROOT))),
+                left + 12, lineY, textWidth);
+        lineY += lineStep;
+        Component owner = selected.ownerName().isEmpty()
+                ? Component.translatable("gui.cityregions_realestate.owner_unknown")
+                : Component.literal(selected.ownerName());
+        drawClipped(graphics, Component.translatable("gui.cityregions_realestate.owner", owner),
+                left + 12, lineY, textWidth);
+        if (!compact) {
+            lineY += lineStep;
+            drawClipped(graphics, Component.translatable("gui.cityregions_realestate.dimension", selected.dimension()),
+                    left + 12, lineY, textWidth);
+            lineY += lineStep;
+            drawClipped(graphics, Component.translatable("gui.cityregions_realestate.zones", selected.zoneCount()),
+                    left + 12, lineY, textWidth);
             if (!selected.parentCityId().isEmpty()) {
-                graphics.drawString(font, Component.translatable("gui.cityregions_realestate.parent", selected.parentCityId()), left + 310, top + 116, 0xFFD0D8E2);
+                lineY += lineStep;
+                drawClipped(graphics, Component.translatable("gui.cityregions_realestate.parent", selected.parentCityId()),
+                        left + 12, lineY, textWidth);
             }
         }
+    }
 
-        super.render(graphics, mouseX, mouseY, partialTick);
+    private void drawClipped(GuiGraphics graphics, Component component, int x, int y, int maxWidth) {
+        if (maxWidth > 0) {
+            graphics.drawString(font, font.plainSubstrByWidth(component.getString(), maxWidth), x, y, 0xFFD0D8E2);
+        }
     }
 
     @Override
@@ -235,6 +309,10 @@ public final class RegionManagementScreen extends Screen {
                 .toList();
     }
 
+    private List<RegionInfo> currentEntries() {
+        return view == View.CITIES ? cities() : properties();
+    }
+
     private RegionInfo selectedRegion() {
         return regionById(selectedId);
     }
@@ -243,12 +321,22 @@ public final class RegionManagementScreen extends Screen {
         return regions.stream().filter(region -> region.id().equals(id)).findFirst().orElse(null);
     }
 
-    private static int pageFor(List<RegionInfo> entries, String id) {
+    private int buttonWidth(int preferred) {
+        return Math.min(preferred, Math.max(40, (panelWidth - 24) / 3));
+    }
+
+    private int pageFor(List<RegionInfo> entries, String id) {
         for (int index = 0; index < entries.size(); index++) {
             if (entries.get(index).id().equals(id)) {
-                return index / PAGE_SIZE;
+                return index / pageSize;
             }
         }
         return 0;
+    }
+
+    private enum View {
+        CITIES,
+        PROPERTIES,
+        DETAILS
     }
 }

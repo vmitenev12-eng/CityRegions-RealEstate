@@ -81,4 +81,18 @@ class RegionDataTest {
         assertNotNull(restored);
         assertEquals(selectedVolume, restored.zones().get(0));
     }
+
+    @Test
+    void clearingSelectionRemovesPersistentPlayerPoints() {
+        UUID player = UUID.randomUUID();
+        RegionData data = new RegionData();
+        data.setSelectionPoint(player, new BlockPos(1, 2, 3));
+        data.setSelectionPoint(player, new BlockPos(8, 9, 10));
+        assertNotNull(data.selection(player));
+
+        data.clearSelection(player);
+
+        assertNull(data.selection(player));
+        assertNull(RegionData.load(data.save(new CompoundTag())).selection(player));
+    }
 }

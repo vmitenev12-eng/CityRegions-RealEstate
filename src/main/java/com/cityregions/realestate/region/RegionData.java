@@ -79,6 +79,12 @@ public final class RegionData extends SavedData {
         return Cuboid.between(points[0], points[1]);
     }
 
+    public void clearSelection(UUID player) {
+        if (selections.remove(player) != null) {
+            setDirty();
+        }
+    }
+
     public int playerLevel(UUID player) {
         return playerLevels.getOrDefault(player, 2);
     }
