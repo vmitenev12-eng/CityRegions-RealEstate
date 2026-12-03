@@ -7,14 +7,20 @@ import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.Container;
+import net.minecraft.world.item.BucketItem;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.entity.animal.Animal;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.event.entity.living.LivingAttackEvent;
 import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 import net.minecraftforge.event.level.BlockEvent;
+import net.minecraftforge.event.level.ExplosionEvent;
+import net.minecraftforge.event.level.PistonEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.common.util.BlockSnapshot;
 
@@ -49,8 +55,22 @@ public final class RegionEvents {
         if (!(event.getEntity() instanceof ServerPlayer player)) {
             return;
         }
+        RegionData data = RegionData.get(player.serverLevel());
+        String dimension = player.level().dimension().location().toString();
+        if (isBoundaryAffectingBlock(event.getPlacedBlock().getBlock())
+                && data.findAt(event.getPos(), dimension, Region.Type.PROPERTY) != null) {
+            event.setCanceled(true);
+            deny(player);
+            return;
+        }
         if (event instanceof BlockEvent.EntityMultiPlaceEvent multiPlaceEvent) {
             for (BlockSnapshot snapshot : multiPlaceEvent.getReplacedBlockSnapshots()) {
+                if (isBoundaryAffectingBlock(snapshot.getCurrentBlock().getBlock())
+                        && data.findAt(snapshot.getPos(), dimension, Region.Type.PROPERTY) != null) {
+                    event.setCanceled(true);
+                    deny(player);
+                    return;
+                }
                 if (!allowed(player, snapshot.getPos(), Region.Flag.BUILD)
                         && !LittleTilesRegionBridge.mayBypassBuild(player, snapshot.getPos())) {
                     event.setCanceled(true);
@@ -67,8 +87,84 @@ public final class RegionEvents {
     }
 
     @SubscribeEvent
+    public void onPiston(PistonEvent.Pre event) {
+        if (!(event.getLevel() instanceof net.minecraft.server.level.ServerLevel level)) {
+            return;
+        }
+        RegionData data = RegionData.get(level);
+        String dimension = level.dimension().location().toString();
+        if (data.findAt(event.getPos(), dimension, Region.Type.PROPERTY) != null
+                || data.findAt(event.getFaceOffsetPos(), dimension, Region.Type.PROPERTY) != null) {
+            event.setCanceled(true);
+            return;
+        }
+        net.minecraft.world.level.block.piston.PistonStructureResolver structure = event.getStructureHelper();
+        if (!structure.resolve()) {
+            return;
+        }
+        net.minecraft.core.Direction pushDirection = structure.getPushDirection();
+        boolean affectsProperty = structure.getToPush().stream().anyMatch(pos ->
+                data.findAt(pos, dimension, Region.Type.PROPERTY) != null
+                        || data.findAt(pos.relative(pushDirection), dimension, Region.Type.PROPERTY) != null
+        ) || structure.getToDestroy().stream().anyMatch(pos ->
+                data.findAt(pos, dimension, Region.Type.PROPERTY) != null
+        );
+        if (affectsProperty) {
+            event.setCanceled(true);
+        }
+    }
+
+    @SubscribeEvent
+    public void onExplosionStart(ExplosionEvent.Start event) {
+        if (!(event.getLevel() instanceof net.minecraft.server.level.ServerLevel level)) {
+            return;
+        }
+        net.minecraft.world.phys.Vec3 position = event.getExplosion().getPosition();
+        BlockPos origin = BlockPos.containing(position.x, position.y, position.z);
+        if (RegionData.get(level).findAt(
+                origin,
+                level.dimension().location().toString(),
+                Region.Type.PROPERTY
+        ) != null) {
+            event.setCanceled(true);
+        }
+    }
+
+    @SubscribeEvent
+    public void onExplosionDetonate(ExplosionEvent.Detonate event) {
+        if (!(event.getLevel() instanceof net.minecraft.server.level.ServerLevel level)) {
+            return;
+        }
+        RegionData data = RegionData.get(level);
+        String dimension = level.dimension().location().toString();
+        event.getAffectedBlocks().removeIf(pos ->
+                data.findAt(pos, dimension, Region.Type.PROPERTY) != null
+        );
+        event.getAffectedEntities().removeIf(entity ->
+                data.findAt(entity.blockPosition(), dimension, Region.Type.PROPERTY) != null
+        );
+    }
+
+    @SubscribeEvent
     public void onInteract(PlayerInteractEvent.RightClickBlock event) {
         if (!(event.getEntity() instanceof ServerPlayer player)) {
+            return;
+        }
+        BlockPos target = event.getPos();
+        BlockPos placement = event.getLevel().getBlockState(target).canBeReplaced()
+                ? target
+                : target.relative(event.getHitVec().getDirection());
+        RegionData data = RegionData.get(player.serverLevel());
+        String dimension = player.level().dimension().location().toString();
+        net.minecraft.world.item.ItemStack heldItem = player.getItemInHand(event.getHand());
+        boolean placingFluid = heldItem.getItem() instanceof BucketItem bucket
+                && bucket.getFluid() != Fluids.EMPTY;
+        boolean startingFire = heldItem.is(Items.FLINT_AND_STEEL) || heldItem.is(Items.FIRE_CHARGE);
+        if ((placingFluid || startingFire)
+                && (data.findAt(target, dimension, Region.Type.PROPERTY) != null
+                || data.findAt(placement, dimension, Region.Type.PROPERTY) != null)) {
+            cancel(event);
+            deny(player);
             return;
         }
         Region.Flag flag = event.getLevel().getBlockEntity(event.getPos()) instanceof Container
@@ -79,6 +175,21 @@ public final class RegionEvents {
         if (!allowed(player, event.getPos(), flag)) {
             cancel(event);
             deny(player);
+        }
+    }
+
+    @SubscribeEvent
+    public void onFluidSpread(BlockEvent.FluidPlaceBlockEvent event) {
+        if (!(event.getLevel() instanceof net.minecraft.server.level.ServerLevel level)) {
+            return;
+        }
+        RegionData data = RegionData.get(level);
+        String dimension = level.dimension().location().toString();
+        Region source = data.findAt(event.getLiquidPos(), dimension, Region.Type.PROPERTY);
+        Region destination = data.findAt(event.getPos(), dimension, Region.Type.PROPERTY);
+        if ((source != null || destination != null)
+                && (source == null || destination == null || !source.id().equals(destination.id()))) {
+            event.setNewState(event.getOriginalState());
         }
     }
 
@@ -179,6 +290,15 @@ public final class RegionEvents {
             return false;
         }
 
+        if (flag == Region.Flag.BUILD && data.hasRental(player.getUUID())) {
+            Region rental = data.tenantPropertyAt(
+                    player.getUUID(),
+                    pos,
+                    player.level().dimension().location().toString()
+            );
+            return rental != null && rental.tenantBuildAllowed();
+        }
+
         if (property != null && owns(property, player.getUUID())) {
             return property.flag(flag) != null ? property.flag(flag) : propertyDefault(flag);
         }
@@ -241,6 +361,15 @@ public final class RegionEvents {
         return region.owner().equals(player)
                 || region.isMember(player)
                 || player.equals(region.tenant());
+    }
+
+    private static boolean isBoundaryAffectingBlock(net.minecraft.world.level.block.Block block) {
+        return block == Blocks.TNT
+                || block == Blocks.PISTON
+                || block == Blocks.STICKY_PISTON
+                || block == Blocks.DISPENSER
+                || block == Blocks.DROPPER
+                || block == Blocks.OBSERVER;
     }
 
     private static boolean propertyDefault(Region.Flag flag) {

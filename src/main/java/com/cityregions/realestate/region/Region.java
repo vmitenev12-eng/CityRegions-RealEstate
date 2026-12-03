@@ -56,6 +56,7 @@ public final class Region {
     private boolean paymentWarningSent;
     private boolean rollingBack;
     private boolean snapshotLimitReached;
+    private boolean tenantBuildAllowed;
 
     public Region(String id, Type type, String dimension, String parentCityId, UUID owner, Cuboid initialZone) {
         this(id, type, dimension, parentCityId, owner, initialZone, "", "", "");
@@ -227,6 +228,18 @@ public final class Region {
             return false;
         }
         this.rentPriceCents = rentPriceCents;
+        return true;
+    }
+
+    public boolean tenantBuildAllowed() {
+        return tenantBuildAllowed;
+    }
+
+    public boolean setTenantBuildAllowed(boolean tenantBuildAllowed) {
+        if (type != Type.PROPERTY) {
+            return false;
+        }
+        this.tenantBuildAllowed = tenantBuildAllowed;
         return true;
     }
 
@@ -409,6 +422,7 @@ public final class Region {
         tag.putBoolean("paymentWarningSent", paymentWarningSent);
         tag.putBoolean("rollingBack", rollingBack);
         tag.putBoolean("snapshotLimitReached", snapshotLimitReached);
+        tag.putBoolean("tenantBuildAllowed", tenantBuildAllowed);
 
         ListTag applicantTags = new ListTag();
         rentalApplicants.forEach(uuid -> applicantTags.add(uuidTag(uuid)));
@@ -458,6 +472,7 @@ public final class Region {
         region.paymentWarningSent = tag.getBoolean("paymentWarningSent");
         region.rollingBack = tag.getBoolean("rollingBack");
         region.snapshotLimitReached = tag.getBoolean("snapshotLimitReached");
+        region.tenantBuildAllowed = tag.getBoolean("tenantBuildAllowed");
 
         readUuids(tag.getList("rentalApplicants", Tag.TAG_COMPOUND), region.rentalApplicants);
         ListTag snapshotTags = tag.getList("rentalSnapshots", Tag.TAG_COMPOUND);

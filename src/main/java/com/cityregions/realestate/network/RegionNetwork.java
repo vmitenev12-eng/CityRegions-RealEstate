@@ -27,7 +27,7 @@ import java.util.UUID;
 import java.util.function.Supplier;
 
 public final class RegionNetwork {
-    private static final String PROTOCOL_VERSION = "6";
+    private static final String PROTOCOL_VERSION = "7";
     private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(CityRegionsMod.MOD_ID, "main"),
             () -> PROTOCOL_VERSION,
@@ -140,6 +140,16 @@ public final class RegionNetwork {
                 priceCents,
                 0,
                 0
+        ));
+    }
+
+    public static void requestSetTenantBuildAllowed(String regionId, boolean allowed) {
+        CHANNEL.sendToServer(new GuiActionPacket(
+                GuiAction.SET_TENANT_BUILD_ALLOWED,
+                regionId,
+                "",
+                -1,
+                allowed ? 1 : 0
         ));
     }
 
@@ -263,6 +273,7 @@ public final class RegionNetwork {
         CREATE_REGION,
         SET_FLAG,
         SET_RENT_PRICE,
+        SET_TENANT_BUILD_ALLOWED,
         SET_TAX_RATE,
         SET_ECONOMY_SETTINGS,
         APPLY_RENTAL,
@@ -384,7 +395,7 @@ public final class RegionNetwork {
         private void handleFor(ServerPlayer player) {
             boolean publicAction = switch (action) {
                 case OPEN_GUI, REFRESH, OPEN_RENTAL, APPLY_RENTAL, DECIDE_RENTAL, END_RENTAL,
-                        SET_RENT_PRICE, SET_TAX_RATE -> true;
+                        SET_RENT_PRICE, SET_TENANT_BUILD_ALLOWED, SET_TAX_RATE -> true;
                 default -> false;
             };
             boolean canManage = PermissionLevels.canManageRegions(player.createCommandSourceStack());
@@ -410,6 +421,7 @@ public final class RegionNetwork {
                 }
                 case SET_FLAG -> setFlag(player);
                 case SET_RENT_PRICE -> setRentPrice(player);
+                case SET_TENANT_BUILD_ALLOWED -> setTenantBuildAllowed(player);
                 case SET_TAX_RATE -> setTaxRate(player);
                 case SET_ECONOMY_SETTINGS -> setEconomySettings(player);
                 case APPLY_RENTAL -> applyForRental(player);
@@ -472,6 +484,27 @@ public final class RegionNetwork {
             }
             data.setDirty();
             player.sendSystemMessage(Component.translatable("economy.cityregions_realestate.tax_saved"));
+            sendRentalSnapshot(player, regionId);
+        }
+
+        private void setTenantBuildAllowed(ServerPlayer player) {
+            RegionData data = RegionData.get(player.serverLevel());
+            Region property = data.region(regionId);
+            if (property == null || property.type() != Region.Type.PROPERTY
+                    || !property.owner().equals(player.getUUID())
+                    || property.tenant() != null || property.rollingBack()
+                    || flagValue > 1 || !property.setTenantBuildAllowed(flagValue == 1)) {
+                player.sendSystemMessage(Component.translatable(
+                        "economy.cityregions_realestate.tenant_build_setting_denied"
+                ));
+                return;
+            }
+            data.setDirty();
+            player.sendSystemMessage(Component.translatable(
+                    flagValue == 1
+                            ? "economy.cityregions_realestate.tenant_build_enabled"
+                            : "economy.cityregions_realestate.tenant_build_disabled"
+            ));
             sendRentalSnapshot(player, regionId);
         }
 
@@ -986,6 +1019,7 @@ public final class RegionNetwork {
             long nextPaymentAt,
             long graceDeadlineAt,
             boolean rollingBack,
+            boolean tenantBuildAllowed,
             int zoneCount,
             List<Integer> flags,
             List<AccessInfo> members,
@@ -1041,6 +1075,7 @@ public final class RegionNetwork {
                     region.nextPaymentAt(),
                     region.graceDeadlineAt(),
                     region.rollingBack(),
+                    region.tenantBuildAllowed(),
                     region.zones().size(),
                     List.copyOf(flagValues),
                     members,
@@ -1066,6 +1101,7 @@ public final class RegionNetwork {
             buffer.writeLong(nextPaymentAt);
             buffer.writeLong(graceDeadlineAt);
             buffer.writeBoolean(rollingBack);
+            buffer.writeBoolean(tenantBuildAllowed);
             buffer.writeVarInt(zoneCount);
             buffer.writeVarInt(flags.size());
             flags.forEach(buffer::writeByte);
@@ -1091,6 +1127,7 @@ public final class RegionNetwork {
             long nextPaymentAt = buffer.readLong();
             long graceDeadlineAt = buffer.readLong();
             boolean rollingBack = buffer.readBoolean();
+            boolean tenantBuildAllowed = buffer.readBoolean();
             int zoneCount = buffer.readVarInt();
             int flagCount = buffer.readVarInt();
             if (flagCount != Region.Flag.values().length || zoneCount < 0
@@ -1125,6 +1162,7 @@ public final class RegionNetwork {
                     nextPaymentAt,
                     graceDeadlineAt,
                     rollingBack,
+                    tenantBuildAllowed,
                     zoneCount,
                     List.copyOf(flags),
                     members,

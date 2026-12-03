@@ -331,6 +331,8 @@ class RegionDataTest {
         );
         assertTrue(city.setTaxBasisPoints(750));
         assertTrue(property.setRentPriceCents(12_345));
+        assertFalse(property.tenantBuildAllowed());
+        assertTrue(property.setTenantBuildAllowed(true));
         assertTrue(data.create(city));
         assertTrue(data.create(property));
         assertTrue(data.setFallbackBalanceCents(tenant, 20_000));
@@ -350,6 +352,17 @@ class RegionDataTest {
         assertEquals(750, restoredCity.taxBasisPoints());
         assertEquals(tenant, restoredProperty.tenant());
         assertEquals(12_345, restoredProperty.rentPriceCents());
+        assertTrue(restoredProperty.tenantBuildAllowed());
+        assertTrue(restoredData.hasRental(tenant));
+        assertEquals(
+                restoredProperty,
+                restoredData.tenantPropertyAt(tenant, new BlockPos(2, 64, 2), "minecraft:overworld")
+        );
+        assertNull(restoredData.tenantPropertyAt(
+                tenant,
+                new BlockPos(30, 64, 30),
+                "minecraft:overworld"
+        ));
         assertEquals(1_000 + 14L * 24 * 60 * 60 * 1_000, restoredProperty.nextPaymentAt());
         assertEquals(20_000, restoredData.fallbackBalanceCents(tenant));
         assertEquals(14L * 24 * 60 * 60 * 1_000, restoredData.rentPeriodMillis());

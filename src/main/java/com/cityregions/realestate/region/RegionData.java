@@ -223,6 +223,21 @@ public final class RegionData extends SavedData {
         return null;
     }
 
+    public boolean hasRental(UUID tenant) {
+        return activeRentalRegions.stream().anyMatch(property -> tenant.equals(property.tenant()));
+    }
+
+    public Region tenantPropertyAt(UUID tenant, BlockPos pos, String dimension) {
+        for (Region property : activeRentalRegions) {
+            if (tenant.equals(property.tenant())
+                    && property.dimension().equals(dimension)
+                    && property.contains(pos)) {
+                return property;
+            }
+        }
+        return null;
+    }
+
     public boolean recordRentalBlockChange(
             ServerLevel level,
             BlockPos pos,

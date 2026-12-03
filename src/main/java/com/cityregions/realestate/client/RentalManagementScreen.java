@@ -98,6 +98,14 @@ public final class RentalManagementScreen extends Screen {
             addRenderableWidget(Button.builder(
                     Component.translatable("economy.cityregions_realestate.end_rental"),
                     button -> RegionNetwork.requestEndRental(selected.id())
+            ).bounds(left + 10, top + 132, panelWidth - 20, 20).build());
+        } else if (isOwner() && selected.tenantId().isEmpty() && !selected.rollingBack()) {
+            addRenderableWidget(Button.builder(
+                    tenantBuildToggleLabel(),
+                    button -> RegionNetwork.requestSetTenantBuildAllowed(
+                            selected.id(),
+                            !selected.tenantBuildAllowed()
+                    )
             ).bounds(left + 10, top + 110, panelWidth - 20, 20).build());
         } else if (selected.tenantId().isEmpty() && !isOwner() && selected.rentPriceCents() > 0
                 && !selected.rollingBack()
@@ -211,6 +219,15 @@ public final class RentalManagementScreen extends Screen {
         return selected != null && selected.ownerId().equals(currentPlayerId());
     }
 
+    private Component tenantBuildToggleLabel() {
+        return Component.translatable(
+                "economy.cityregions_realestate.tenant_build_toggle",
+                Component.translatable(selected.tenantBuildAllowed()
+                        ? "economy.cityregions_realestate.enabled"
+                        : "economy.cityregions_realestate.disabled")
+        );
+    }
+
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         renderBackground(graphics);
@@ -258,6 +275,13 @@ public final class RentalManagementScreen extends Screen {
                                     date(selected.nextPaymentAt())
                             );
                     graphics.drawString(font, status, left + 10, top + 86, 0xFFD0D8E2);
+                    graphics.drawString(font, Component.translatable(
+                                    "economy.cityregions_realestate.tenant_build_status",
+                                    Component.translatable(selected.tenantBuildAllowed()
+                                            ? "economy.cityregions_realestate.enabled"
+                                            : "economy.cityregions_realestate.disabled")
+                            ),
+                            left + 10, top + 108, 0xFFD0D8E2);
                 } else if (selected.rollingBack()) {
                     graphics.drawString(font,
                             Component.translatable("economy.cityregions_realestate.rollback_in_progress"),

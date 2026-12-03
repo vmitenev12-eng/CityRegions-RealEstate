@@ -26,7 +26,7 @@ public final class RegionKeyMappings {
     public static final KeyMapping OPEN_ECONOMY_SETTINGS = new KeyMapping(
             "key.cityregions_realestate.open_economy_settings",
             InputConstants.Type.KEYSYM,
-            GLFW.GLFW_KEY_T,
+            GLFW.GLFW_KEY_R,
             "key.categories.cityregions_realestate"
     );
 
