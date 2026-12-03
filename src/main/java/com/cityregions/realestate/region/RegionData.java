@@ -69,6 +69,18 @@ public final class RegionData extends SavedData {
         return regions.get(id);
     }
 
+    public boolean hasPropertyAddress(String cityId, String streetName, String houseNumber, String unitName) {
+        if (streetName.isBlank() || houseNumber.isBlank() || unitName.isBlank()) {
+            return false;
+        }
+        return regions.values().stream()
+                .filter(region -> region.type() == Region.Type.PROPERTY)
+                .filter(region -> cityId.equals(region.parentCityId()))
+                .anyMatch(region -> region.streetName().equalsIgnoreCase(streetName)
+                        && region.houseNumber().equalsIgnoreCase(houseNumber)
+                        && region.unitName().equalsIgnoreCase(unitName));
+    }
+
     public boolean create(Region region) {
         if (regions.containsKey(region.id())) {
             return false;

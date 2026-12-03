@@ -26,7 +26,7 @@ import java.util.UUID;
 import java.util.function.Supplier;
 
 public final class RegionNetwork {
-    private static final String PROTOCOL_VERSION = "2";
+    private static final String PROTOCOL_VERSION = "3";
     private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(CityRegionsMod.MOD_ID, "main"),
             () -> PROTOCOL_VERSION,
@@ -90,13 +90,23 @@ public final class RegionNetwork {
         CHANNEL.sendToServer(new GuiActionPacket(GuiAction.SET_FLAG, regionId, "", flag.ordinal(), value));
     }
 
-    public static void requestCreateRegion(String id, Region.Type type, String parentCityId) {
+    public static void requestCreateRegion(
+            String id,
+            Region.Type type,
+            String parentCityId,
+            String streetName,
+            String houseNumber,
+            String unitName
+    ) {
         CHANNEL.sendToServer(new GuiActionPacket(
                 GuiAction.CREATE_REGION,
                 id,
                 parentCityId,
                 type.ordinal(),
-                0
+                0,
+                streetName,
+                houseNumber,
+                unitName
         ));
     }
 
@@ -109,6 +119,10 @@ public final class RegionNetwork {
     }
 
     private static void sendSnapshot(ServerPlayer player, String selectedId, boolean accessScreen) {
+        sendSnapshot(player, selectedId, accessScreen, false);
+    }
+
+    private static void sendSnapshot(ServerPlayer player, String selectedId, boolean accessScreen, boolean detailsScreen) {
         MinecraftServer server = player.serverLevel().getServer();
         List<RegionInfo> regions = RegionData.get(player.serverLevel()).regions().stream()
                 .map(region -> RegionInfo.from(
@@ -119,7 +133,7 @@ public final class RegionNetwork {
                 .toList();
         CHANNEL.send(
                 PacketDistributor.PLAYER.with(() -> player),
-                new RegionSnapshotPacket(regions, selectedId, accessScreen)
+                new RegionSnapshotPacket(regions, selectedId, accessScreen, detailsScreen)
         );
     }
 
@@ -148,6 +162,9 @@ public final class RegionNetwork {
         private final String parentCityId;
         private final int flagOrdinal;
         private final int flagValue;
+        private final String streetName;
+        private final String houseNumber;
+        private final String unitName;
 
         private GuiActionPacket(
                 GuiAction action,
@@ -156,11 +173,27 @@ public final class RegionNetwork {
                 int flagOrdinal,
                 int flagValue
         ) {
+            this(action, regionId, parentCityId, flagOrdinal, flagValue, "", "", "");
+        }
+
+        private GuiActionPacket(
+                GuiAction action,
+                String regionId,
+                String parentCityId,
+                int flagOrdinal,
+                int flagValue,
+                String streetName,
+                String houseNumber,
+                String unitName
+        ) {
             this.action = action;
             this.regionId = regionId;
             this.parentCityId = parentCityId;
             this.flagOrdinal = flagOrdinal;
             this.flagValue = flagValue;
+            this.streetName = streetName;
+            this.houseNumber = houseNumber;
+            this.unitName = unitName;
         }
 
         private GuiActionPacket(FriendlyByteBuf buffer) {
@@ -173,6 +206,9 @@ public final class RegionNetwork {
             parentCityId = buffer.readUtf();
             flagOrdinal = buffer.readByte();
             flagValue = buffer.readUnsignedByte();
+            streetName = buffer.readUtf();
+            houseNumber = buffer.readUtf();
+            unitName = buffer.readUtf();
             if (flagValue > 2) {
                 throw new IllegalArgumentException("Invalid flag value " + flagValue);
             }
@@ -184,6 +220,9 @@ public final class RegionNetwork {
             buffer.writeUtf(parentCityId);
             buffer.writeByte(flagOrdinal);
             buffer.writeByte(flagValue);
+            buffer.writeUtf(streetName);
+            buffer.writeUtf(houseNumber);
+            buffer.writeUtf(unitName);
         }
 
         private void handle(Supplier<NetworkEvent.Context> contextSupplier) {
@@ -228,7 +267,25 @@ public final class RegionNetwork {
                     .filter(region -> region.type() == Region.Type.CITY && region.dimension().equals(dimension))
                     .map(Region::id)
                     .toList();
-            CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new CreateRegionContextPacket(selection, cities));
+            List<AddressSuggestion> suggestions = data.regions().stream()
+                    .filter(region -> region.type() == Region.Type.PROPERTY
+                            && region.dimension().equals(dimension)
+                            && !region.streetName().isBlank()
+                            && !region.houseNumber().isBlank()
+                            && !region.unitName().isBlank())
+                    .map(region -> new AddressSuggestion(
+                            region.parentCityId(),
+                            region.streetName(),
+                            region.houseNumber(),
+                            region.unitName()
+                    ))
+                    .distinct()
+                    .limit(10_000)
+                    .toList();
+            CHANNEL.send(
+                    PacketDistributor.PLAYER.with(() -> player),
+                    new CreateRegionContextPacket(selection, cities, suggestions)
+            );
         }
 
         private void createRegion(ServerPlayer player) {
@@ -238,6 +295,9 @@ public final class RegionNetwork {
                 player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.invalid_request"));
                 return;
             }
+            String normalizedStreet = streetName.trim();
+            String normalizedHouse = houseNumber.trim();
+            String normalizedUnit = unitName.trim();
 
             RegionData data = RegionData.get(player.serverLevel());
             if (data.region(regionId) != null) {
@@ -267,7 +327,27 @@ public final class RegionNetwork {
                     player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.property_outside_city"));
                     return;
                 }
-                created = new Region(regionId, Region.Type.PROPERTY, dimension, city.id(), player.getUUID(), selection);
+                if (!validAddressPart(normalizedStreet, 64)
+                        || !validAddressPart(normalizedHouse, 24)
+                        || !validAddressPart(normalizedUnit, 32)) {
+                    player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.invalid_address"));
+                    return;
+                }
+                if (data.hasPropertyAddress(city.id(), normalizedStreet, normalizedHouse, normalizedUnit)) {
+                    player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.duplicate_address"));
+                    return;
+                }
+                created = new Region(
+                        regionId,
+                        Region.Type.PROPERTY,
+                        dimension,
+                        city.id(),
+                        player.getUUID(),
+                        selection,
+                        normalizedStreet,
+                        normalizedHouse,
+                        normalizedUnit
+                );
             }
             if (!data.create(created)) {
                 player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.duplicate_id", regionId));
@@ -275,6 +355,12 @@ public final class RegionNetwork {
             }
             player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.created", regionId));
             sendSnapshot(player, regionId);
+        }
+
+        private static boolean validAddressPart(String value, int maxLength) {
+            return !value.isBlank()
+                    && value.length() <= maxLength
+                    && value.chars().noneMatch(Character::isISOControl);
         }
 
         private void changeAccess(ServerPlayer player) {
@@ -368,17 +454,23 @@ public final class RegionNetwork {
                 region.setFlag(flags[flagOrdinal], flagValue == 1);
             }
             RegionData.get(player.serverLevel()).setDirty();
-            sendSnapshot(player, regionId);
+            sendSnapshot(player, regionId, false, region.type() == Region.Type.CITY);
         }
     }
 
     private static final class CreateRegionContextPacket {
         private final Cuboid selection;
         private final List<String> cities;
+        private final List<AddressSuggestion> addressSuggestions;
 
-        private CreateRegionContextPacket(Cuboid selection, List<String> cities) {
+        private CreateRegionContextPacket(
+                Cuboid selection,
+                List<String> cities,
+                List<AddressSuggestion> addressSuggestions
+        ) {
             this.selection = selection;
             this.cities = List.copyOf(cities);
+            this.addressSuggestions = List.copyOf(addressSuggestions);
         }
 
         private CreateRegionContextPacket(FriendlyByteBuf buffer) {
@@ -399,6 +491,20 @@ public final class RegionNetwork {
                 decoded.add(buffer.readUtf());
             }
             cities = List.copyOf(decoded);
+            int suggestionCount = buffer.readVarInt();
+            if (suggestionCount < 0 || suggestionCount > 10_000) {
+                throw new IllegalArgumentException("Invalid address suggestion count " + suggestionCount);
+            }
+            List<AddressSuggestion> decodedSuggestions = new ArrayList<>(suggestionCount);
+            for (int i = 0; i < suggestionCount; i++) {
+                decodedSuggestions.add(new AddressSuggestion(
+                        buffer.readUtf(),
+                        buffer.readUtf(),
+                        buffer.readUtf(),
+                        buffer.readUtf()
+                ));
+            }
+            addressSuggestions = List.copyOf(decodedSuggestions);
         }
 
         private void encode(FriendlyByteBuf buffer) {
@@ -410,13 +516,24 @@ public final class RegionNetwork {
             buffer.writeInt(selection.maxZ());
             buffer.writeVarInt(cities.size());
             cities.forEach(buffer::writeUtf);
+            buffer.writeVarInt(addressSuggestions.size());
+            addressSuggestions.forEach(suggestion -> {
+                buffer.writeUtf(suggestion.cityId());
+                buffer.writeUtf(suggestion.streetName());
+                buffer.writeUtf(suggestion.houseNumber());
+                buffer.writeUtf(suggestion.unitName());
+            });
         }
 
         private void handle(Supplier<NetworkEvent.Context> contextSupplier) {
             NetworkEvent.Context context = contextSupplier.get();
             context.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(
                     Dist.CLIENT,
-                    () -> () -> com.cityregions.realestate.client.CreateRegionScreen.open(selection, cities)
+                    () -> () -> com.cityregions.realestate.client.CreateRegionScreen.open(
+                            selection,
+                            cities,
+                            addressSuggestions
+                    )
             ));
             context.setPacketHandled(true);
         }
@@ -426,11 +543,18 @@ public final class RegionNetwork {
         private final List<RegionInfo> regions;
         private final String selectedId;
         private final boolean accessScreen;
+        private final boolean detailsScreen;
 
-        private RegionSnapshotPacket(List<RegionInfo> regions, String selectedId, boolean accessScreen) {
+        private RegionSnapshotPacket(
+                List<RegionInfo> regions,
+                String selectedId,
+                boolean accessScreen,
+                boolean detailsScreen
+        ) {
             this.regions = List.copyOf(regions);
             this.selectedId = selectedId;
             this.accessScreen = accessScreen;
+            this.detailsScreen = detailsScreen;
         }
 
         private RegionSnapshotPacket(FriendlyByteBuf buffer) {
@@ -445,6 +569,7 @@ public final class RegionNetwork {
             regions = List.copyOf(decoded);
             selectedId = buffer.readUtf();
             accessScreen = buffer.readBoolean();
+            detailsScreen = buffer.readBoolean();
         }
 
         private void encode(FriendlyByteBuf buffer) {
@@ -452,6 +577,7 @@ public final class RegionNetwork {
             regions.forEach(region -> region.encode(buffer));
             buffer.writeUtf(selectedId);
             buffer.writeBoolean(accessScreen);
+            buffer.writeBoolean(detailsScreen);
         }
 
         private void handle(Supplier<NetworkEvent.Context> contextSupplier) {
@@ -462,7 +588,11 @@ public final class RegionNetwork {
                         if (accessScreen) {
                             com.cityregions.realestate.client.RegionAccessScreen.open(regions, selectedId);
                         } else {
-                            com.cityregions.realestate.client.RegionManagementScreen.open(regions, selectedId);
+                            com.cityregions.realestate.client.RegionManagementScreen.open(
+                                    regions,
+                                    selectedId,
+                                    detailsScreen
+                            );
                         }
                     }
             ));
@@ -475,6 +605,9 @@ public final class RegionNetwork {
             String type,
             String dimension,
             String parentCityId,
+            String streetName,
+            String houseNumber,
+            String unitName,
             String ownerName,
             int zoneCount,
             List<Integer> flags,
@@ -510,6 +643,9 @@ public final class RegionNetwork {
                     region.type().name(),
                     region.dimension(),
                     region.parentCityId() == null ? "" : region.parentCityId(),
+                    region.streetName(),
+                    region.houseNumber(),
+                    region.unitName(),
                     ownerName,
                     region.zones().size(),
                     List.copyOf(flagValues),
@@ -523,6 +659,9 @@ public final class RegionNetwork {
             buffer.writeUtf(type);
             buffer.writeUtf(dimension);
             buffer.writeUtf(parentCityId);
+            buffer.writeUtf(streetName);
+            buffer.writeUtf(houseNumber);
+            buffer.writeUtf(unitName);
             buffer.writeUtf(ownerName);
             buffer.writeVarInt(zoneCount);
             buffer.writeVarInt(flags.size());
@@ -536,6 +675,9 @@ public final class RegionNetwork {
             String type = buffer.readUtf();
             String dimension = buffer.readUtf();
             String parentCityId = buffer.readUtf();
+            String streetName = buffer.readUtf();
+            String houseNumber = buffer.readUtf();
+            String unitName = buffer.readUtf();
             String ownerName = buffer.readUtf();
             int zoneCount = buffer.readVarInt();
             int flagCount = buffer.readVarInt();
@@ -557,6 +699,9 @@ public final class RegionNetwork {
                     type,
                     dimension,
                     parentCityId,
+                    streetName,
+                    houseNumber,
+                    unitName,
                     ownerName,
                     zoneCount,
                     List.copyOf(flags),
@@ -596,5 +741,8 @@ public final class RegionNetwork {
                             .orElse("");
             return new AccessInfo(playerId.toString(), name);
         }
+    }
+
+    public record AddressSuggestion(String cityId, String streetName, String houseNumber, String unitName) {
     }
 }

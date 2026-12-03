@@ -32,6 +32,9 @@ public final class Region {
     private final Type type;
     private final String dimension;
     private final String parentCityId;
+    private final String streetName;
+    private final String houseNumber;
+    private final String unitName;
     private UUID owner;
     private final List<Cuboid> zones = new ArrayList<>();
     private final Set<UUID> members = new HashSet<>();
@@ -39,19 +42,48 @@ public final class Region {
     private final Map<Flag, Boolean> flags = new EnumMap<>(Flag.class);
 
     public Region(String id, Type type, String dimension, String parentCityId, UUID owner, Cuboid initialZone) {
+        this(id, type, dimension, parentCityId, owner, initialZone, "", "", "");
+    }
+
+    public Region(
+            String id,
+            Type type,
+            String dimension,
+            String parentCityId,
+            UUID owner,
+            Cuboid initialZone,
+            String streetName,
+            String houseNumber,
+            String unitName
+    ) {
         this.id = id;
         this.type = type;
         this.dimension = dimension;
         this.parentCityId = parentCityId;
+        this.streetName = streetName;
+        this.houseNumber = houseNumber;
+        this.unitName = unitName;
         this.owner = owner;
         zones.add(initialZone);
     }
 
-    private Region(String id, Type type, String dimension, String parentCityId, UUID owner) {
+    private Region(
+            String id,
+            Type type,
+            String dimension,
+            String parentCityId,
+            UUID owner,
+            String streetName,
+            String houseNumber,
+            String unitName
+    ) {
         this.id = id;
         this.type = type;
         this.dimension = dimension;
         this.parentCityId = parentCityId;
+        this.streetName = streetName;
+        this.houseNumber = houseNumber;
+        this.unitName = unitName;
         this.owner = owner;
     }
 
@@ -69,6 +101,18 @@ public final class Region {
 
     public String parentCityId() {
         return parentCityId;
+    }
+
+    public String streetName() {
+        return streetName;
+    }
+
+    public String houseNumber() {
+        return houseNumber;
+    }
+
+    public String unitName() {
+        return unitName;
     }
 
     public UUID owner() {
@@ -164,6 +208,9 @@ public final class Region {
         tag.putString("type", type.name());
         tag.putString("dimension", dimension);
         tag.putString("parentCityId", parentCityId == null ? "" : parentCityId);
+        tag.putString("streetName", streetName);
+        tag.putString("houseNumber", houseNumber);
+        tag.putString("unitName", unitName);
         tag.putUUID("owner", owner);
 
         ListTag zoneTags = new ListTag();
@@ -191,7 +238,10 @@ public final class Region {
                 Type.valueOf(tag.getString("type")),
                 tag.getString("dimension"),
                 parent.isEmpty() ? null : parent,
-                tag.getUUID("owner")
+                tag.getUUID("owner"),
+                tag.getString("streetName"),
+                tag.getString("houseNumber"),
+                tag.getString("unitName")
         );
 
         ListTag zoneTags = tag.getList("zones", Tag.TAG_COMPOUND);

@@ -36,7 +36,10 @@ class RegionDataTest {
                 "minecraft:overworld",
                 "city",
                 owner,
-                new Cuboid(0, 60, 0, 4, 70, 4)
+                new Cuboid(0, 60, 0, 4, 70, 4),
+                "Улица 1",
+                "12",
+                "кв. 3"
         );
         region.addMember(member);
         region.setBlacklisted(blocked, true);
@@ -54,6 +57,11 @@ class RegionDataTest {
 
         assertNotNull(restoredRegion);
         assertEquals(owner, restoredRegion.owner());
+        assertEquals("Улица 1", restoredRegion.streetName());
+        assertEquals("12", restoredRegion.houseNumber());
+        assertEquals("кв. 3", restoredRegion.unitName());
+        assertTrue(restored.hasPropertyAddress("city", "улица 1", "12", "КВ. 3"));
+        assertFalse(restored.hasPropertyAddress("another-city", "Улица 1", "12", "кв. 3"));
         assertTrue(restoredRegion.isMember(member));
         assertTrue(restoredRegion.isBlacklisted(blocked));
         assertFalse(restoredRegion.flag(Region.Flag.BUILD));
