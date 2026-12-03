@@ -9,6 +9,7 @@ import com.cityregions.realestate.region.RegionData;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.fml.DistExecutor;
@@ -88,8 +89,9 @@ public final class RegionNetwork {
     }
 
     private static void sendSnapshot(ServerPlayer player, String selectedId) {
+        MinecraftServer server = player.serverLevel().getServer();
         List<RegionInfo> regions = RegionData.get(player.serverLevel()).regions().stream()
-                .map(RegionInfo::from)
+                .map(region -> RegionInfo.from(region, server))
                 .toList();
         CHANNEL.send(
                 PacketDistributor.PLAYER.with(() -> player),
@@ -348,22 +350,28 @@ public final class RegionNetwork {
             String type,
             String dimension,
             String parentCityId,
-            String owner,
+            String ownerName,
             int zoneCount,
             List<Integer> flags
     ) {
-        private static RegionInfo from(Region region) {
+        private static RegionInfo from(Region region, MinecraftServer server) {
             List<Integer> flagValues = new ArrayList<>(Region.Flag.values().length);
             for (Region.Flag flag : Region.Flag.values()) {
                 Boolean value = region.flag(flag);
                 flagValues.add(value == null ? 2 : value ? 1 : 0);
             }
+            ServerPlayer ownerPlayer = server.getPlayerList().getPlayer(region.owner());
+            String ownerName = ownerPlayer != null
+                    ? ownerPlayer.getGameProfile().getName()
+                    : server.getProfileCache().get(region.owner())
+                            .map(com.mojang.authlib.GameProfile::getName)
+                            .orElse("");
             return new RegionInfo(
                     region.id(),
                     region.type().name(),
                     region.dimension(),
                     region.parentCityId() == null ? "" : region.parentCityId(),
-                    region.owner().toString(),
+                    ownerName,
                     region.zones().size(),
                     List.copyOf(flagValues)
             );
@@ -374,7 +382,7 @@ public final class RegionNetwork {
             buffer.writeUtf(type);
             buffer.writeUtf(dimension);
             buffer.writeUtf(parentCityId);
-            buffer.writeUtf(owner);
+            buffer.writeUtf(ownerName);
             buffer.writeVarInt(zoneCount);
             buffer.writeVarInt(flags.size());
             flags.forEach(buffer::writeByte);
@@ -385,7 +393,7 @@ public final class RegionNetwork {
             String type = buffer.readUtf();
             String dimension = buffer.readUtf();
             String parentCityId = buffer.readUtf();
-            String owner = buffer.readUtf();
+            String ownerName = buffer.readUtf();
             int zoneCount = buffer.readVarInt();
             int flagCount = buffer.readVarInt();
             if (flagCount != Region.Flag.values().length || zoneCount < 0) {
@@ -399,7 +407,7 @@ public final class RegionNetwork {
                 }
                 flags.add(value);
             }
-            return new RegionInfo(id, type, dimension, parentCityId, owner, zoneCount, List.copyOf(flags));
+            return new RegionInfo(id, type, dimension, parentCityId, ownerName, zoneCount, List.copyOf(flags));
         }
     }
 }
