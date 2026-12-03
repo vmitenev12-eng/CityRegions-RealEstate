@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "   ",
+    " S ",
+    "   "
+  ],
+  "key": {
+    "S": {
+      "tag": "minecraft:signs"
+    }
+  },
+  "result": {
+    "item": "cityregions_realestate:trade_sign",
+    "count": 1
+  }
+}

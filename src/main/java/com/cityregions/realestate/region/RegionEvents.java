@@ -3,6 +3,7 @@ package com.cityregions.realestate.region;
 import com.cityregions.realestate.economy.RentalService;
 import com.cityregions.realestate.economy.PropertyTradeService;
 import com.cityregions.realestate.network.RegionNetwork;
+import com.cityregions.realestate.item.TradeSignItem;
 import com.cityregions.realestate.permission.PermissionLevels;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.ParticleTypes;
@@ -44,11 +45,28 @@ public final class RegionEvents {
 
     @SubscribeEvent
     public void onBreak(BlockEvent.BreakEvent event) {
-        if (event.getPlayer() instanceof ServerPlayer player
-                && !allowed(player, event.getPos(), Region.Flag.BUILD)
+        if (!(event.getPlayer() instanceof ServerPlayer player)) {
+            return;
+        }
+        if (!allowed(player, event.getPos(), Region.Flag.BUILD)
                 && !LittleTilesRegionBridge.mayBypassBuild(player, event.getPos())) {
             event.setCanceled(true);
             deny(player);
+            return;
+        }
+        if (event.getLevel() instanceof net.minecraft.server.level.ServerLevel level
+                && level.getBlockEntity(event.getPos())
+                instanceof net.minecraft.world.level.block.entity.SignBlockEntity sign
+                && TradeSignItem.isTradeSign(sign)) {
+            RegionData data = RegionData.get(level);
+            Region property = data.findAt(
+                    event.getPos(),
+                    level.dimension().location().toString(),
+                    Region.Type.PROPERTY
+            );
+            if (property != null && property.removeTradeSign(event.getPos())) {
+                data.setDirty();
+            }
         }
     }
 
@@ -158,6 +176,20 @@ public final class RegionEvents {
         net.minecraft.world.level.block.entity.BlockEntity clickedBlockEntity =
                 event.getLevel().getBlockEntity(target);
         Region clickedProperty = data.findAt(target, dimension, Region.Type.PROPERTY);
+        if (clickedBlockEntity instanceof net.minecraft.world.level.block.entity.SignBlockEntity sign
+                && TradeSignItem.isTradeSign(sign)) {
+            TradeSignItem.updateSummary(sign, clickedProperty, data);
+            if (clickedProperty != null) {
+                RegionNetwork.openRentalFor(player, clickedProperty.id());
+            } else {
+                player.sendSystemMessage(net.minecraft.network.chat.Component.translatable(
+                        "economy.cityregions_realestate.trade_sign_outside_property"
+                ));
+            }
+            event.setCanceled(true);
+            event.setCancellationResult(net.minecraft.world.InteractionResult.SUCCESS);
+            return;
+        }
         if (clickedBlockEntity instanceof net.minecraft.world.level.block.entity.SignBlockEntity sign
                 && isTradeSign(sign) && clickedProperty != null && isListedForTrade(clickedProperty)) {
             RegionNetwork.openRentalFor(player, clickedProperty.id());

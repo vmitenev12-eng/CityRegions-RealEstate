@@ -1,6 +1,8 @@
 {
   "item.cityregions_realestate.operator_axe": "Топор оператора",
   "tooltip.cityregions_realestate.operator_axe": "Выделяет области для управления регионами",
+  "item.cityregions_realestate.trade_sign": "Табличка недвижимости",
+  "tooltip.cityregions_realestate.trade_sign": "Открывает настройки аренды и продажи помещения",
   "message.cityregions_realestate.city_enter": "Вы вошли в город «%s».",
   "message.cityregions_realestate.city_exit": "Вы покинули город «%s».",
   "gui.cityregions_realestate.title": "Управление регионами",
@@ -168,6 +170,14 @@
   "economy.cityregions_realestate.balance_set": "Баланс изменён у игроков: %s; новый баланс: %s",
   "economy.cityregions_realestate.rental_settings": "Аренда",
   "economy.cityregions_realestate.sale_settings": "Продажа",
+  "economy.cityregions_realestate.local_sale_toggle": "Прямая: %s",
+  "economy.cityregions_realestate.market_sale_toggle": "Биржа: %s",
+  "economy.cityregions_realestate.auction_toggle": "Аукцион: %s",
+  "economy.cityregions_realestate.publish_sale_listings": "Выставить выбранное",
+  "economy.cityregions_realestate.select_sale_channel": "Выберите хотя бы один способ продажи.",
+  "economy.cityregions_realestate.sale_local_status": "Прямая продажа: %s",
+  "economy.cityregions_realestate.sale_market_status": "Продажа на бирже: %s",
+  "economy.cityregions_realestate.sale_auction_status": "Аукцион: ставка %s; завершение %s",
   "economy.cityregions_realestate.marketplace": "Биржа",
   "economy.cityregions_realestate.save_period": "Сохранить период",
   "economy.cityregions_realestate.withdraw_treasury": "Снять",
@@ -198,6 +208,8 @@
   "economy.cityregions_realestate.market_rent_unlisted": "Объявление об аренде снято.",
   "economy.cityregions_realestate.sale_listing_failed": "Не удалось выставить помещение на продажу.",
   "economy.cityregions_realestate.sale_listing_created": "Объявление о продаже создано.",
+  "economy.cityregions_realestate.insufficient_listing_balance": "Недостаточно средств для сбора за размещение (%s).",
+  "economy.cityregions_realestate.trade_sign_outside_property": "Торговую табличку нужно установить внутри региона недвижимости.",
   "economy.cityregions_realestate.sale_cancel_failed": "Не удалось снять помещение с продажи.",
   "economy.cityregions_realestate.purchase_failed": "Не удалось купить это помещение.",
   "economy.cityregions_realestate.bid_failed": "Не удалось сделать ставку.",
@@ -219,5 +231,9 @@
   "economy.cityregions_realestate.sale_completed": "Помещение %s продано.",
   "economy.cityregions_realestate.rent_refunded": "За неиспользованный срок аренды помещения %s возвращено: %s",
   "economy.cityregions_realestate.auction_bid_received": "По помещению %s сделана ставка.",
-  "economy.cityregions_realestate.auction_outbid": "Вашу ставку по помещению %s перебили; залог возвращён."
+  "economy.cityregions_realestate.auction_outbid": "Вашу ставку по помещению %s перебили; залог возвращён.",
+  "sign.cityregions_realestate.rent": "Аренда: %s",
+  "sign.cityregions_realestate.period": "Каждые %s дн.",
+  "sign.cityregions_realestate.sale": "Продажа: %s",
+  "sign.cityregions_realestate.auction": "Ставка: %s"
 }

@@ -2,6 +2,7 @@ package com.cityregions.realestate.economy;
 
 import com.cityregions.realestate.region.Region;
 import com.cityregions.realestate.region.RegionData;
+import com.cityregions.realestate.item.TradeSignItem;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -63,6 +64,7 @@ public final class RentalService {
             refundPeriod(owner.serverLevel(), data, property, applicantId, property.marketplaceRentListed());
             return false;
         }
+        TradeSignItem.refreshRegion(owner.serverLevel(), data, property);
         notify(owner.serverLevel(), applicantId,
                 Component.translatable("economy.cityregions_realestate.rental_accepted", propertyId));
         return true;
@@ -79,6 +81,7 @@ public final class RentalService {
         if (!data.beginRentalRollback(propertyId, actor.getUUID())) {
             return false;
         }
+        TradeSignItem.refreshRegion(actor.serverLevel(), data, property);
         notify(actor.serverLevel(), tenant,
                 Component.translatable("economy.cityregions_realestate.rental_ended", propertyId));
         if (!tenant.equals(owner)) {
@@ -226,6 +229,7 @@ public final class RentalService {
         if (!data.beginRentalRollback(property.id(), owner)) {
             throw new IllegalStateException("Could not end expired rental " + property.id());
         }
+        TradeSignItem.refreshRegion(level, data, property);
         notify(level, tenant,
                 Component.translatable("economy.cityregions_realestate.rental_expired", property.id()));
         notify(level, owner,

@@ -9,6 +9,7 @@ import com.cityregions.realestate.region.Region;
 import com.cityregions.realestate.region.RegionData;
 import com.cityregions.realestate.economy.RentalService;
 import com.cityregions.realestate.economy.PropertyTradeService;
+import com.cityregions.realestate.item.TradeSignItem;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
@@ -30,7 +31,7 @@ import java.util.UUID;
 import java.util.function.Supplier;
 
 public final class RegionNetwork {
-    private static final String PROTOCOL_VERSION = "9";
+    private static final String PROTOCOL_VERSION = "11";
     private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(CityRegionsMod.MOD_ID, "main"),
             () -> PROTOCOL_VERSION,
@@ -220,18 +221,21 @@ public final class RegionNetwork {
         ));
     }
 
-    public static void requestListForSale(
+    public static void requestConfigureSaleListings(
             String propertyId,
-            Region.SaleMode mode,
+            boolean local,
+            boolean marketplace,
+            boolean auction,
             long priceCents,
             long auctionStepMillis
     ) {
+        int listingMask = (local ? 1 : 0) | (marketplace ? 2 : 0) | (auction ? 4 : 0);
         CHANNEL.sendToServer(new GuiActionPacket(
                 GuiAction.LIST_FOR_SALE,
                 propertyId,
                 "",
-                mode.ordinal(),
-                0,
+                -1,
+                listingMask,
                 "",
                 "",
                 "",
@@ -513,7 +517,7 @@ public final class RegionNetwork {
             valueB = buffer.readLong();
             valueC = buffer.readLong();
             valueD = buffer.readLong();
-            if (flagValue > 2) {
+            if (action == GuiAction.LIST_FOR_SALE ? flagValue > 7 : flagValue > 2) {
                 throw new IllegalArgumentException("Invalid flag value " + flagValue);
             }
         }
@@ -643,6 +647,19 @@ public final class RegionNetwork {
         }
 
         private void setMarketplaceRent(ServerPlayer player) {
+            Region property = RegionData.get(player.serverLevel()).region(regionId);
+            if (flagValue == 1 && property != null && property.owner().equals(player.getUUID())
+                    && property.rentPriceCents() > 0) {
+                long fee = (property.rentPriceCents() * 50 + 5_000) / 10_000;
+                if (fee > 0 && EconomyService.balanceCents(player.serverLevel(), player.getUUID())
+                        .filter(balance -> balance >= fee).isEmpty()) {
+                    player.sendSystemMessage(Component.translatable(
+                            "economy.cityregions_realestate.insufficient_listing_balance",
+                            fee / 100.0
+                    ));
+                    return;
+                }
+            }
             if (!PropertyTradeService.setMarketplaceRentListing(player, regionId, flagValue == 1)) {
                 player.sendSystemMessage(Component.translatable("economy.cityregions_realestate.market_rent_failed"));
                 return;
@@ -671,17 +688,31 @@ public final class RegionNetwork {
                 return;
             }
             data.setDirty();
+            TradeSignItem.refreshRegion(player.serverLevel(), data, region);
             player.sendSystemMessage(Component.translatable("economy.cityregions_realestate.rental_period_saved"));
             sendRentalSnapshot(player, regionId);
         }
 
         private void listForSale(ServerPlayer player) {
-            Region.SaleMode[] modes = Region.SaleMode.values();
-            if (flagOrdinal < 0 || flagOrdinal >= modes.length
-                    || !PropertyTradeService.listForSale(
+            long fee = valueA > 0 && valueA <= 1_000_000_000_000L
+                    ? ((flagValue & 2) != 0 ? (valueA * 50 + 5_000) / 10_000 : 0)
+                    + ((flagValue & 4) != 0 ? (valueA * 100 + 5_000) / 10_000 : 0)
+                    : 0;
+            if (fee > 0 && EconomyService.balanceCents(player.serverLevel(), player.getUUID())
+                    .filter(balance -> balance >= fee).isEmpty()) {
+                player.sendSystemMessage(Component.translatable(
+                        "economy.cityregions_realestate.insufficient_listing_balance",
+                        fee / 100.0
+                ));
+                return;
+            }
+            if (flagValue <= 0 || (flagValue & ~7) != 0
+                    || !PropertyTradeService.configureSaleListings(
                             player,
                             regionId,
-                            modes[flagOrdinal],
+                            (flagValue & 1) != 0,
+                            (flagValue & 2) != 0,
+                            (flagValue & 4) != 0,
                             valueA,
                             valueB
                     )) {
@@ -745,6 +776,7 @@ public final class RegionNetwork {
                 return;
             }
             data.setDirty();
+            TradeSignItem.refreshRegion(player.serverLevel(), data, property);
             player.sendSystemMessage(Component.translatable("economy.cityregions_realestate.rent_saved"));
             sendRentalSnapshot(player, regionId);
         }
@@ -1301,6 +1333,14 @@ public final class RegionNetwork {
             long cityTreasuryBalanceCents,
             boolean marketplaceRentListed,
             long marketplaceRentExpiresAt,
+            boolean localSaleListed,
+            boolean marketSaleListed,
+            boolean auctionListed,
+            long directSalePriceCents,
+            long auctionStartingPriceCents,
+            long auctionPriceCents,
+            long marketSaleExpiresAt,
+            long auctionExpiresAt,
             String saleMode,
             long salePriceCents,
             long saleExpiresAt,
@@ -1377,6 +1417,14 @@ public final class RegionNetwork {
                     region.type() == Region.Type.CITY ? data.cityTreasuryBalanceCents(region.id()) : 0,
                     region.marketplaceRentListed(),
                     region.marketplaceRentExpiresAt(),
+                    region.localSaleListed(),
+                    region.marketSaleListed(),
+                    region.auctionListed(),
+                    region.directSalePriceCents(),
+                    region.auctionStartingPriceCents(),
+                    region.auctionPriceCents(),
+                    region.marketSaleExpiresAt(),
+                    region.auctionExpiresAt(),
                     region.saleMode().name(),
                     region.salePriceCents(),
                     region.saleExpiresAt(),
@@ -1415,6 +1463,14 @@ public final class RegionNetwork {
             buffer.writeLong(cityTreasuryBalanceCents);
             buffer.writeBoolean(marketplaceRentListed);
             buffer.writeLong(marketplaceRentExpiresAt);
+            buffer.writeBoolean(localSaleListed);
+            buffer.writeBoolean(marketSaleListed);
+            buffer.writeBoolean(auctionListed);
+            buffer.writeLong(directSalePriceCents);
+            buffer.writeLong(auctionStartingPriceCents);
+            buffer.writeLong(auctionPriceCents);
+            buffer.writeLong(marketSaleExpiresAt);
+            buffer.writeLong(auctionExpiresAt);
             buffer.writeUtf(saleMode);
             buffer.writeLong(salePriceCents);
             buffer.writeLong(saleExpiresAt);
@@ -1453,6 +1509,14 @@ public final class RegionNetwork {
             long cityTreasuryBalanceCents = buffer.readLong();
             boolean marketplaceRentListed = buffer.readBoolean();
             long marketplaceRentExpiresAt = buffer.readLong();
+            boolean localSaleListed = buffer.readBoolean();
+            boolean marketSaleListed = buffer.readBoolean();
+            boolean auctionListed = buffer.readBoolean();
+            long directSalePriceCents = buffer.readLong();
+            long auctionStartingPriceCents = buffer.readLong();
+            long auctionPriceCents = buffer.readLong();
+            long marketSaleExpiresAt = buffer.readLong();
+            long auctionExpiresAt = buffer.readLong();
             String saleMode = buffer.readUtf();
             long salePriceCents = buffer.readLong();
             long saleExpiresAt = buffer.readLong();
@@ -1471,12 +1535,17 @@ public final class RegionNetwork {
                     || marketSaleCommissionBasisPoints < 0 || marketSaleCommissionBasisPoints > 10_000
                     || marketRentCommissionBasisPoints < 0 || marketRentCommissionBasisPoints > 10_000
                     || cityTreasuryBalanceCents < 0 || salePriceCents < 0 || saleExpiresAt < 0
+                    || directSalePriceCents < 0 || auctionStartingPriceCents < 0 || auctionPriceCents < 0
+                    || marketSaleExpiresAt < 0 || auctionExpiresAt < 0
                     || marketplaceRentExpiresAt < 0 || rentalPeriodOverrideMillis < 0
                     || (rentalPeriodOverrideMillis != 0
                     && (rentalPeriodOverrideMillis < 24L * 60 * 60 * 1_000
                     || rentalPeriodOverrideMillis > 365L * 24 * 60 * 60 * 1_000))
                     || effectiveRentalPeriodMillis < 24L * 60 * 60 * 1_000
                     || effectiveRentalPeriodMillis > 365L * 24 * 60 * 60 * 1_000
+                    || localSaleListed && directSalePriceCents == 0
+                    || marketSaleListed && directSalePriceCents == 0
+                    || auctionListed && auctionStartingPriceCents == 0
                     || !List.of("NONE", "LOCAL_DIRECT", "MARKET_DIRECT", "AUCTION").contains(saleMode)) {
                 throw new IllegalArgumentException("Invalid region snapshot data");
             }
@@ -1511,6 +1580,14 @@ public final class RegionNetwork {
                     cityTreasuryBalanceCents,
                     marketplaceRentListed,
                     marketplaceRentExpiresAt,
+                    localSaleListed,
+                    marketSaleListed,
+                    auctionListed,
+                    directSalePriceCents,
+                    auctionStartingPriceCents,
+                    auctionPriceCents,
+                    marketSaleExpiresAt,
+                    auctionExpiresAt,
                     saleMode,
                     salePriceCents,
                     saleExpiresAt,

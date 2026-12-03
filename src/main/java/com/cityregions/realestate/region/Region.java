@@ -19,6 +19,8 @@ import java.util.Set;
 import java.util.UUID;
 
 public final class Region {
+    private static final int MAX_TRADE_SIGNS = 32;
+
     public enum Type {
         CITY,
         PROPERTY
@@ -54,6 +56,7 @@ public final class Region {
     private final Map<Flag, Boolean> flags = new EnumMap<>(Flag.class);
     private final Set<UUID> rentalApplicants = new HashSet<>();
     private final Map<BlockPos, RentalBlockSnapshot> rentalSnapshots = new LinkedHashMap<>();
+    private final Set<BlockPos> tradeSignPositions = new HashSet<>();
     private long rentPriceCents;
     private long rentalPeriodOverrideMillis;
     private long activeRentalPeriodMillis;
@@ -72,9 +75,15 @@ public final class Region {
     private boolean marketplaceRentListed;
     private long marketplaceRentExpiresAt;
     private SaleMode saleMode = SaleMode.NONE;
+    private boolean localSaleListed;
+    private boolean marketSaleListed;
+    private boolean auctionListed;
+    private long directSalePriceCents;
+    private long auctionStartingPriceCents;
     private long salePriceCents;
     private long saleListedAt;
-    private long saleExpiresAt;
+    private long marketSaleExpiresAt;
+    private long auctionExpiresAt;
     private long auctionStepMillis;
     private UUID auctionBidder;
 
@@ -303,11 +312,44 @@ public final class Region {
     }
 
     public SaleMode saleMode() {
-        return saleMode;
+        if (auctionListed) {
+            return SaleMode.AUCTION;
+        }
+        if (marketSaleListed) {
+            return SaleMode.MARKET_DIRECT;
+        }
+        if (localSaleListed) {
+            return SaleMode.LOCAL_DIRECT;
+        }
+        return SaleMode.NONE;
     }
 
     public long salePriceCents() {
+        return auctionListed ? salePriceCents : directSalePriceCents;
+    }
+
+    public long directSalePriceCents() {
+        return directSalePriceCents;
+    }
+
+    public long auctionStartingPriceCents() {
+        return auctionStartingPriceCents;
+    }
+
+    public long auctionPriceCents() {
         return salePriceCents;
+    }
+
+    public boolean localSaleListed() {
+        return localSaleListed;
+    }
+
+    public boolean marketSaleListed() {
+        return marketSaleListed;
+    }
+
+    public boolean auctionListed() {
+        return auctionListed;
     }
 
     public long saleListedAt() {
@@ -315,7 +357,15 @@ public final class Region {
     }
 
     public long saleExpiresAt() {
-        return saleExpiresAt;
+        return auctionListed ? auctionExpiresAt : marketSaleExpiresAt;
+    }
+
+    public long marketSaleExpiresAt() {
+        return marketSaleExpiresAt;
+    }
+
+    public long auctionExpiresAt() {
+        return auctionExpiresAt;
     }
 
     public long auctionStepMillis() {
@@ -327,48 +377,99 @@ public final class Region {
     }
 
     public boolean beginSaleListing(SaleMode mode, long priceCents, long nowMillis, long auctionStepMillis) {
+        return configureSaleListings(
+                mode == SaleMode.LOCAL_DIRECT,
+                mode == SaleMode.MARKET_DIRECT,
+                mode == SaleMode.AUCTION,
+                priceCents,
+                nowMillis,
+                auctionStepMillis
+        );
+    }
+
+    public boolean configureSaleListings(
+            boolean local,
+            boolean marketplace,
+            boolean auction,
+            long priceCents,
+            long nowMillis,
+            long auctionStepMillis
+    ) {
         long maxAuctionStep = 14L * 24 * 60 * 60 * 1_000;
-        if (type != Type.PROPERTY || mode == SaleMode.NONE || priceCents <= 0
+        if (type != Type.PROPERTY || (!local && !marketplace && !auction) || priceCents <= 0
                 || priceCents > 1_000_000_000_000L || tenant != null || rollingBack
-                || saleMode != SaleMode.NONE || nowMillis <= 0) {
+                || saleMode() != SaleMode.NONE || nowMillis <= 0) {
             return false;
         }
-        if (mode == SaleMode.AUCTION
+        if (auction
                 && auctionStepMillis != 3L * 24 * 60 * 60 * 1_000
                 && auctionStepMillis != 7L * 24 * 60 * 60 * 1_000
                 && auctionStepMillis != maxAuctionStep) {
             return false;
         }
-        saleMode = mode;
-        salePriceCents = priceCents;
+        if (!auction && auctionStepMillis != 0) {
+            return false;
+        }
+        localSaleListed = local;
+        marketSaleListed = marketplace;
+        auctionListed = auction;
+        directSalePriceCents = local || marketplace ? priceCents : 0;
+        auctionStartingPriceCents = auction ? priceCents : 0;
+        salePriceCents = auction ? priceCents : 0;
         saleListedAt = nowMillis;
-        this.auctionStepMillis = mode == SaleMode.AUCTION ? auctionStepMillis : 0;
-        saleExpiresAt = mode == SaleMode.LOCAL_DIRECT
-                ? 0
-                : mode == SaleMode.MARKET_DIRECT
-                ? nowMillis + 14L * 24 * 60 * 60 * 1_000
-                : Math.min(nowMillis + auctionStepMillis, nowMillis + maxAuctionStep);
+        this.auctionStepMillis = auction ? auctionStepMillis : 0;
+        marketSaleExpiresAt = marketplace ? nowMillis + 14L * 24 * 60 * 60 * 1_000 : 0;
+        auctionExpiresAt = auction ? Math.min(nowMillis + auctionStepMillis, nowMillis + maxAuctionStep) : 0;
         auctionBidder = null;
+        saleMode = saleMode();
         return true;
     }
 
     public boolean placeAuctionBid(UUID bidder, long bidCents, long nowMillis) {
-        if (saleMode != SaleMode.AUCTION || bidder.equals(owner) || nowMillis >= saleExpiresAt
+        if (!auctionListed || bidder.equals(owner) || nowMillis >= auctionExpiresAt
                 || (auctionBidder == null ? bidCents < salePriceCents : bidCents <= salePriceCents)) {
             return false;
         }
         salePriceCents = bidCents;
         auctionBidder = bidder;
         long maxEnd = saleListedAt + 14L * 24 * 60 * 60 * 1_000;
-        saleExpiresAt = Math.min(nowMillis + auctionStepMillis, maxEnd);
+        auctionExpiresAt = Math.min(nowMillis + auctionStepMillis, maxEnd);
         return true;
+    }
+
+    public void expireMarketplaceSaleListing() {
+        marketSaleListed = false;
+        marketSaleExpiresAt = 0;
+        if (!localSaleListed && !auctionListed) {
+            clearSaleListing();
+        }
+        saleMode = saleMode();
+    }
+
+    public void expireAuctionListing() {
+        auctionListed = false;
+        auctionStartingPriceCents = 0;
+        salePriceCents = 0;
+        auctionExpiresAt = 0;
+        auctionStepMillis = 0;
+        auctionBidder = null;
+        if (!localSaleListed && !marketSaleListed) {
+            clearSaleListing();
+        }
+        saleMode = saleMode();
     }
 
     public void clearSaleListing() {
         saleMode = SaleMode.NONE;
+        localSaleListed = false;
+        marketSaleListed = false;
+        auctionListed = false;
+        directSalePriceCents = 0;
+        auctionStartingPriceCents = 0;
         salePriceCents = 0;
         saleListedAt = 0;
-        saleExpiresAt = 0;
+        marketSaleExpiresAt = 0;
+        auctionExpiresAt = 0;
         auctionStepMillis = 0;
         auctionBidder = null;
     }
@@ -527,6 +628,19 @@ public final class Region {
         return rentalSnapshots.size();
     }
 
+    public Set<BlockPos> tradeSignPositions() {
+        return Set.copyOf(tradeSignPositions);
+    }
+
+    public boolean addTradeSign(BlockPos pos) {
+        return type == Type.PROPERTY && (tradeSignPositions.contains(pos)
+                || tradeSignPositions.size() < MAX_TRADE_SIGNS && tradeSignPositions.add(pos.immutable()));
+    }
+
+    public boolean removeTradeSign(BlockPos pos) {
+        return tradeSignPositions.remove(pos);
+    }
+
     public boolean hasRentalSnapshot(BlockPos pos) {
         return rentalSnapshots.containsKey(pos);
     }
@@ -610,10 +724,16 @@ public final class Region {
         tag.putBoolean("rollingBack", rollingBack);
         tag.putBoolean("snapshotLimitReached", snapshotLimitReached);
         tag.putBoolean("tenantBuildAllowed", tenantBuildAllowed);
-        tag.putString("saleMode", saleMode.name());
+        tag.putString("saleMode", saleMode().name());
+        tag.putBoolean("localSaleListed", localSaleListed);
+        tag.putBoolean("marketSaleListed", marketSaleListed);
+        tag.putBoolean("auctionListed", auctionListed);
+        tag.putLong("directSalePriceCents", directSalePriceCents);
+        tag.putLong("auctionStartingPriceCents", auctionStartingPriceCents);
         tag.putLong("salePriceCents", salePriceCents);
         tag.putLong("saleListedAt", saleListedAt);
-        tag.putLong("saleExpiresAt", saleExpiresAt);
+        tag.putLong("marketSaleExpiresAt", marketSaleExpiresAt);
+        tag.putLong("auctionExpiresAt", auctionExpiresAt);
         tag.putLong("auctionStepMillis", auctionStepMillis);
         if (auctionBidder != null) {
             tag.putUUID("auctionBidder", auctionBidder);
@@ -626,6 +746,9 @@ public final class Region {
         ListTag snapshotTags = new ListTag();
         rentalSnapshots.values().forEach(snapshot -> snapshotTags.add(snapshot.save()));
         tag.put("rentalSnapshots", snapshotTags);
+        ListTag tradeSignTags = new ListTag();
+        tradeSignPositions.forEach(pos -> tradeSignTags.add(NbtUtils.writeBlockPos(pos)));
+        tag.put("tradeSigns", tradeSignTags);
         return tag;
     }
 
@@ -706,13 +829,48 @@ public final class Region {
         }
         region.salePriceCents = Math.max(0, Math.min(1_000_000_000_000L, tag.getLong("salePriceCents")));
         region.saleListedAt = Math.max(0, tag.getLong("saleListedAt"));
-        region.saleExpiresAt = Math.max(0, tag.getLong("saleExpiresAt"));
+        region.marketSaleExpiresAt = Math.max(0, tag.getLong("marketSaleExpiresAt"));
+        region.auctionExpiresAt = Math.max(0, tag.contains("auctionExpiresAt")
+                ? tag.getLong("auctionExpiresAt")
+                : tag.getLong("saleExpiresAt"));
         region.auctionStepMillis = Math.max(0, tag.getLong("auctionStepMillis"));
+        if (tag.contains("localSaleListed")) {
+            region.localSaleListed = tag.getBoolean("localSaleListed");
+            region.marketSaleListed = tag.getBoolean("marketSaleListed");
+            region.auctionListed = tag.getBoolean("auctionListed");
+            region.directSalePriceCents = Math.max(0, Math.min(
+                    1_000_000_000_000L,
+                    tag.getLong("directSalePriceCents")
+            ));
+            region.auctionStartingPriceCents = Math.max(0, Math.min(
+                    1_000_000_000_000L,
+                    tag.getLong("auctionStartingPriceCents")
+            ));
+        } else {
+            region.localSaleListed = region.saleMode == SaleMode.LOCAL_DIRECT;
+            region.marketSaleListed = region.saleMode == SaleMode.MARKET_DIRECT;
+            region.auctionListed = region.saleMode == SaleMode.AUCTION;
+            region.directSalePriceCents = region.localSaleListed || region.marketSaleListed
+                    ? region.salePriceCents
+                    : 0;
+            region.auctionStartingPriceCents = region.auctionListed ? region.salePriceCents : 0;
+            if (region.marketSaleListed) {
+                region.marketSaleExpiresAt = region.auctionExpiresAt;
+            }
+            if (region.auctionListed) {
+                region.auctionExpiresAt = Math.max(0, tag.getLong("saleExpiresAt"));
+            }
+        }
         if (tag.hasUUID("auctionBidder")) {
             region.auctionBidder = tag.getUUID("auctionBidder");
         }
-        if (region.saleMode == SaleMode.NONE || region.salePriceCents <= 0) {
+        if (region.auctionListed && region.auctionStartingPriceCents <= 0
+                || (region.localSaleListed || region.marketSaleListed) && region.directSalePriceCents <= 0) {
             region.clearSaleListing();
+        } else if (region.saleMode() == SaleMode.NONE) {
+            region.clearSaleListing();
+        } else {
+            region.saleMode = region.saleMode();
         }
 
         readUuids(tag.getList("rentalApplicants", Tag.TAG_COMPOUND), region.rentalApplicants);
@@ -720,6 +878,10 @@ public final class Region {
         for (int i = 0; i < snapshotTags.size(); i++) {
             RentalBlockSnapshot snapshot = RentalBlockSnapshot.load(snapshotTags.getCompound(i));
             region.rentalSnapshots.put(snapshot.pos(), snapshot);
+        }
+        ListTag tradeSignTags = tag.getList("tradeSigns", Tag.TAG_COMPOUND);
+        for (int i = 0; i < Math.min(tradeSignTags.size(), MAX_TRADE_SIGNS); i++) {
+            region.tradeSignPositions.add(NbtUtils.readBlockPos(tradeSignTags.getCompound(i)));
         }
         return region;
     }

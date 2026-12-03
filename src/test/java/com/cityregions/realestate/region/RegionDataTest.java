@@ -4,6 +4,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import org.junit.jupiter.api.Test;
 
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -513,5 +514,69 @@ class RegionDataTest {
         assertFalse(property.marketplaceRentListed());
         assertEquals(Region.SaleMode.LOCAL_DIRECT, property.saleMode());
         assertFalse(property.beginSaleListing(Region.SaleMode.AUCTION, 100_000, now, 3L * 24 * 60 * 60 * 1_000));
+    }
+
+    @Test
+    void saleChannelsCanBeCombinedWithoutSharingAuctionPriceOrExpiry() {
+        Region property = new Region(
+                "property",
+                Region.Type.PROPERTY,
+                "minecraft:overworld",
+                "city",
+                UUID.randomUUID(),
+                new Cuboid(0, 60, 0, 4, 70, 4)
+        );
+        long start = System.currentTimeMillis();
+        assertTrue(property.configureSaleListings(
+                true,
+                true,
+                true,
+                100_000,
+                start,
+                7L * 24 * 60 * 60 * 1_000
+        ));
+        UUID bidder = UUID.randomUUID();
+        assertTrue(property.placeAuctionBid(bidder, 125_000, start + 1_000));
+
+        assertEquals(100_000, property.directSalePriceCents());
+        assertEquals(100_000, property.auctionStartingPriceCents());
+        assertEquals(125_000, property.auctionPriceCents());
+        assertEquals(Region.SaleMode.AUCTION, property.saleMode());
+
+        Region restored = Region.load(property.save());
+        assertTrue(restored.localSaleListed());
+        assertTrue(restored.marketSaleListed());
+        assertTrue(restored.auctionListed());
+        assertEquals(100_000, restored.directSalePriceCents());
+        assertEquals(125_000, restored.auctionPriceCents());
+        assertEquals(bidder, restored.auctionBidder());
+
+        restored.expireMarketplaceSaleListing();
+        assertTrue(restored.localSaleListed());
+        assertFalse(restored.marketSaleListed());
+        assertTrue(restored.auctionListed());
+        restored.expireAuctionListing();
+        assertTrue(restored.localSaleListed());
+        assertFalse(restored.auctionListed());
+        assertEquals(Region.SaleMode.LOCAL_DIRECT, restored.saleMode());
+    }
+
+    @Test
+    void tradeSignPositionsArePersistedAndBounded() {
+        Region property = new Region(
+                "property",
+                Region.Type.PROPERTY,
+                "minecraft:overworld",
+                "city",
+                UUID.randomUUID(),
+                new Cuboid(0, 60, 0, 4, 70, 4)
+        );
+        BlockPos sign = new BlockPos(2, 65, 2);
+
+        assertTrue(property.addTradeSign(sign));
+        assertTrue(property.addTradeSign(sign));
+        assertEquals(Set.of(sign), Region.load(property.save()).tradeSignPositions());
+        assertTrue(property.removeTradeSign(sign));
+        assertFalse(property.removeTradeSign(sign));
     }
 }

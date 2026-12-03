@@ -1,6 +1,8 @@
 {
   "item.cityregions_realestate.operator_axe": "Operator's Axe",
   "tooltip.cityregions_realestate.operator_axe": "Selects areas for region management",
+  "item.cityregions_realestate.trade_sign": "Property trade sign",
+  "tooltip.cityregions_realestate.trade_sign": "Opens the property's rent and sale settings",
   "message.cityregions_realestate.city_enter": "You entered the city \"%s\".",
   "message.cityregions_realestate.city_exit": "You left the city \"%s\".",
   "gui.cityregions_realestate.title": "CityRegions management",
@@ -168,6 +170,14 @@
   "economy.cityregions_realestate.balance_set": "Balances updated for %s players; new balance: %s",
   "economy.cityregions_realestate.rental_settings": "Rental",
   "economy.cityregions_realestate.sale_settings": "Sale",
+  "economy.cityregions_realestate.local_sale_toggle": "Local: %s",
+  "economy.cityregions_realestate.market_sale_toggle": "Marketplace: %s",
+  "economy.cityregions_realestate.auction_toggle": "Auction: %s",
+  "economy.cityregions_realestate.publish_sale_listings": "Publish selected options",
+  "economy.cityregions_realestate.select_sale_channel": "Select at least one sale option.",
+  "economy.cityregions_realestate.sale_local_status": "Local direct sale: %s",
+  "economy.cityregions_realestate.sale_market_status": "Marketplace sale: %s",
+  "economy.cityregions_realestate.sale_auction_status": "Auction: current bid %s; ends %s",
   "economy.cityregions_realestate.marketplace": "Marketplace",
   "economy.cityregions_realestate.save_period": "Save period",
   "economy.cityregions_realestate.withdraw_treasury": "Withdraw",
@@ -198,6 +208,8 @@
   "economy.cityregions_realestate.market_rent_unlisted": "Rental listing removed.",
   "economy.cityregions_realestate.sale_listing_failed": "Could not create the sale listing.",
   "economy.cityregions_realestate.sale_listing_created": "Sale listing created.",
+  "economy.cityregions_realestate.insufficient_listing_balance": "Insufficient balance for the listing fee (%s).",
+  "economy.cityregions_realestate.trade_sign_outside_property": "Trade signs must be placed inside a property region.",
   "economy.cityregions_realestate.sale_cancel_failed": "Could not cancel the sale listing.",
   "economy.cityregions_realestate.purchase_failed": "Could not purchase this property.",
   "economy.cityregions_realestate.bid_failed": "Could not place this bid.",
@@ -219,5 +231,9 @@
   "economy.cityregions_realestate.sale_completed": "Property %s was sold.",
   "economy.cityregions_realestate.rent_refunded": "Unused rent for property %s was refunded: %s",
   "economy.cityregions_realestate.auction_bid_received": "A bid was placed on property %s.",
-  "economy.cityregions_realestate.auction_outbid": "You were outbid for property %s; your deposit was refunded."
+  "economy.cityregions_realestate.auction_outbid": "You were outbid for property %s; your deposit was refunded.",
+  "sign.cityregions_realestate.rent": "Rent: %s",
+  "sign.cityregions_realestate.period": "Every %s days",
+  "sign.cityregions_realestate.sale": "Sale: %s",
+  "sign.cityregions_realestate.auction": "Bid: %s"
 }
