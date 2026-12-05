@@ -50,7 +50,7 @@ public final class RentalService {
             }
             return rejected;
         }
-        if (property.isBlacklisted(applicantId)) {
+        if (property.isBlacklisted(applicantId) || !data.isFreeForDeal(property)) {
             return false;
         }
         Region city = data.region(property.parentCityId());

@@ -16,6 +16,10 @@ public final class ModItems {
             "operator_axe",
             () -> new OperatorAxeItem(new Item.Properties().stacksTo(1).rarity(Rarity.EPIC))
     );
+    public static final RegistryObject<Item> ROOM_MARKER = ITEMS.register(
+            "room_marker",
+            () -> new RoomMarkerItem(new Item.Properties().stacksTo(1))
+    );
     public static final RegistryObject<Item> TRADE_SIGN = ITEMS.register(
             "trade_sign",
             () -> new TradeSignItem(

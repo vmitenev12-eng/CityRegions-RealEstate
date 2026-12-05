@@ -23,7 +23,9 @@ public final class Region {
 
     public enum Type {
         CITY,
-        PROPERTY
+        PROPERTY,
+        BUILDING,
+        ENTRANCE
     }
 
     public enum SaleMode {
@@ -49,6 +51,9 @@ public final class Region {
     private final String streetName;
     private final String houseNumber;
     private final String unitName;
+    private String parentRegionId = "";
+    private String entranceNumber = "";
+    private String roomNumber = "";
     private UUID owner;
     private final List<Cuboid> zones = new ArrayList<>();
     private final Set<UUID> members = new HashSet<>();
@@ -159,6 +164,29 @@ public final class Region {
 
     public String unitName() {
         return unitName;
+    }
+
+    /** Direct parent: city for a house, house for an entrance, entrance for premises, premises for a room. */
+    public String parentRegionId() {
+        if (!parentRegionId.isEmpty()) {
+            return parentRegionId;
+        }
+        return parentCityId == null ? "" : parentCityId;
+    }
+
+    public String entranceNumber() {
+        return entranceNumber;
+    }
+
+    public String roomNumber() {
+        return roomNumber;
+    }
+
+    Region placeUnder(String parentRegionId, String entranceNumber, String roomNumber) {
+        this.parentRegionId = parentRegionId;
+        this.entranceNumber = entranceNumber;
+        this.roomNumber = roomNumber;
+        return this;
     }
 
     public UUID owner() {
@@ -481,6 +509,8 @@ public final class Region {
         rentalApplicants.clear();
         clearSaleListing();
         tenantBuildAllowed = false;
+        marketplaceRentListed = false;
+        marketplaceRentExpiresAt = 0;
     }
 
     public int taxBasisPoints() {
@@ -688,6 +718,9 @@ public final class Region {
         tag.putString("streetName", streetName);
         tag.putString("houseNumber", houseNumber);
         tag.putString("unitName", unitName);
+        tag.putString("parentRegionId", parentRegionId);
+        tag.putString("entranceNumber", entranceNumber);
+        tag.putString("roomNumber", roomNumber);
         tag.putUUID("owner", owner);
 
         ListTag zoneTags = new ListTag();
@@ -763,6 +796,12 @@ public final class Region {
                 tag.getString("streetName"),
                 tag.getString("houseNumber"),
                 tag.getString("unitName")
+        );
+
+        region.placeUnder(
+                tag.getString("parentRegionId"),
+                tag.getString("entranceNumber"),
+                tag.getString("roomNumber")
         );
 
         ListTag zoneTags = tag.getList("zones", Tag.TAG_COMPOUND);

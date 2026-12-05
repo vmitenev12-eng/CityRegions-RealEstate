@@ -53,6 +53,7 @@ public final class PropertyTradeService {
                 || !property.owner().equals(seller.getUUID())
                 || property.tenant() != null || property.rollingBack()
                 || property.saleMode() != Region.SaleMode.NONE
+                || !data.isFreeForDeal(property)
                 || (!local && !marketplace && !auction)
                 || priceCents <= 0 || priceCents > 1_000_000_000_000L) {
             return false;
@@ -107,7 +108,8 @@ public final class PropertyTradeService {
             TradeSignItem.refreshRegion(seller.serverLevel(), data, property);
             return true;
         }
-        if (property.marketplaceRentListed() || property.rentPriceCents() <= 0) {
+        if (property.marketplaceRentListed() || property.rentPriceCents() <= 0
+                || !data.isFreeForDeal(property)) {
             return false;
         }
         Region city = cityFor(data, property);
@@ -312,6 +314,7 @@ public final class PropertyTradeService {
             return false;
         }
         property.transferOwnershipFromSale(buyer);
+        data.transferRooms(property, seller, buyer);
         data.setDirty();
         TradeSignItem.refreshRegion(level, data, property);
         notify(level, buyer,
