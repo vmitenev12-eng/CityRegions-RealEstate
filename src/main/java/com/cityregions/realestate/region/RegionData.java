@@ -32,6 +32,8 @@ public final class RegionData extends SavedData {
     private static final ThreadLocal<Boolean> RESTORING_BLOCKS = ThreadLocal.withInitial(() -> false);
     private static volatile boolean anyActiveRentals;
 
+    public static final int MAX_ROOMS_PER_PREMISES = 64;
+
     private final Map<String, Region> regions = new LinkedHashMap<>();
     private final Map<UUID, BlockPos[]> selections = new HashMap<>();
     private final Map<UUID, Integer> playerLevels = new HashMap<>();
@@ -117,6 +119,289 @@ public final class RegionData extends SavedData {
         regions.put(region.id(), region);
         setDirty();
         return true;
+    }
+
+    public enum RegisterStatus {
+        OK,
+        NOT_ALLOWED,
+        NO_PARENT,
+        OVERLAP,
+        DUPLICATE_ADDRESS,
+        DUPLICATE_ID,
+        INVALID_INPUT,
+        PARENT_BUSY,
+        ROOM_LIMIT
+    }
+
+    public record Registration(RegisterStatus status, Region region) {
+        private static Registration failed(RegisterStatus status) {
+            return new Registration(status, null);
+        }
+    }
+
+    public Region parentOf(Region region) {
+        return region.type() == Region.Type.CITY ? null : regions.get(region.parentRegionId());
+    }
+
+    public boolean isRoom(Region region) {
+        if (region.type() != Region.Type.PROPERTY) {
+            return false;
+        }
+        Region parent = parentOf(region);
+        return parent != null && parent.type() == Region.Type.PROPERTY;
+    }
+
+    public RegionKind kindOf(Region region) {
+        return switch (region.type()) {
+            case CITY -> RegionKind.CITY;
+            case BUILDING -> RegionKind.HOUSE;
+            case ENTRANCE -> RegionKind.ENTRANCE;
+            case PROPERTY -> isRoom(region) ? RegionKind.ROOM : RegionKind.PREMISES;
+        };
+    }
+
+    public List<Region> childrenOf(String id) {
+        return regions.values().stream()
+                .filter(region -> region.type() != Region.Type.CITY && id.equals(region.parentRegionId()))
+                .toList();
+    }
+
+    /** The region that a new region of this kind would be placed into, or null. */
+    public Region parentFor(RegionKind kind, String dimension, Cuboid selection) {
+        RegionKind parentKind = switch (kind) {
+            case CITY -> null;
+            case HOUSE -> RegionKind.CITY;
+            case ENTRANCE -> RegionKind.HOUSE;
+            case PREMISES -> RegionKind.ENTRANCE;
+            case ROOM -> RegionKind.PREMISES;
+        };
+        if (parentKind == null) {
+            return null;
+        }
+        return regions.values().stream()
+                .filter(region -> region.dimension().equals(dimension) && kindOf(region) == parentKind)
+                .filter(region -> selection.isCoveredBy(region.zones()))
+                .findFirst()
+                .orElse(null);
+    }
+
+    private boolean overlapsSameKind(RegionKind kind, String dimension, Cuboid zone, String ignoredId) {
+        return regions.values().stream()
+                .filter(region -> !region.id().equals(ignoredId))
+                .filter(region -> region.dimension().equals(dimension) && kindOf(region) == kind)
+                .anyMatch(region -> region.zones().stream().anyMatch(zone::intersects));
+    }
+
+    /** Whether the zone may be added to an existing house, entrance, premises or room. */
+    public boolean canExtend(Region region, Cuboid zone) {
+        if (region.type() == Region.Type.CITY) {
+            return true;
+        }
+        Region parent = parentOf(region);
+        return parent != null && zone.isCoveredBy(parent.zones())
+                && !overlapsSameKind(kindOf(region), region.dimension(), zone, region.id());
+    }
+
+    private static boolean validPart(String value, int maxLength) {
+        return !value.isBlank() && value.length() <= maxLength
+                && value.chars().noneMatch(Character::isISOControl);
+    }
+
+    private String nextId(String cityId, String prefix) {
+        for (int number = 1; ; number++) {
+            String id = cityId + "-" + prefix + number;
+            if (!regions.containsKey(id)) {
+                return id;
+            }
+        }
+    }
+
+    /**
+     * Registers a region from a selection. The parent and every inherited part of the address are taken
+     * from the region that covers the selection. Operators may register anything; other players only a
+     * room inside premises they own.
+     *
+     * @param cityId   manual identifier, used only for cities
+     * @param street   used only for houses
+     * @param number   house, entrance, premises or room number
+     * @param cityZone full-height zone, used only for cities
+     */
+    public Registration register(
+            RegionKind kind,
+            String cityId,
+            String dimension,
+            Cuboid selection,
+            Cuboid cityZone,
+            String street,
+            String number,
+            UUID actor,
+            boolean operator
+    ) {
+        if (!operator && kind != RegionKind.ROOM) {
+            return Registration.failed(RegisterStatus.NOT_ALLOWED);
+        }
+        if (kind == RegionKind.CITY) {
+            if (cityId.isBlank() || cityId.length() > 64 || cityId.chars().anyMatch(Character::isWhitespace)) {
+                return Registration.failed(RegisterStatus.INVALID_INPUT);
+            }
+            Region city = new Region(cityId, Region.Type.CITY, dimension, null, actor, cityZone);
+            return create(city)
+                    ? new Registration(RegisterStatus.OK, city)
+                    : Registration.failed(RegisterStatus.DUPLICATE_ID);
+        }
+        Region parent = parentFor(kind, dimension, selection);
+        if (parent == null) {
+            return Registration.failed(RegisterStatus.NO_PARENT);
+        }
+        if (kind == RegionKind.ROOM) {
+            if (!operator && !parent.owner().equals(actor)) {
+                return Registration.failed(RegisterStatus.NOT_ALLOWED);
+            }
+            if (parent.tenant() != null || parent.rollingBack() || parent.rentalSnapshotCount() > 0
+                    || parent.saleMode() != Region.SaleMode.NONE) {
+                return Registration.failed(RegisterStatus.PARENT_BUSY);
+            }
+            if (childrenOf(parent.id()).size() >= MAX_ROOMS_PER_PREMISES) {
+                return Registration.failed(RegisterStatus.ROOM_LIMIT);
+            }
+        }
+        String value = number.trim();
+        String streetValue = street.trim();
+        if (!validPart(value, kind == RegionKind.HOUSE ? 24 : 32)
+                || kind == RegionKind.HOUSE && !validPart(streetValue, 64)) {
+            return Registration.failed(RegisterStatus.INVALID_INPUT);
+        }
+        if (overlapsSameKind(kind, dimension, selection, "")) {
+            return Registration.failed(RegisterStatus.OVERLAP);
+        }
+
+        String parentCity = parent.type() == Region.Type.CITY ? parent.id() : parent.parentCityId();
+        String streetName = kind == RegionKind.HOUSE ? streetValue : parent.streetName();
+        String houseNumber = kind == RegionKind.HOUSE ? value : parent.houseNumber();
+        String entranceNumber = kind == RegionKind.ENTRANCE ? value : parent.entranceNumber();
+        String unitName = kind == RegionKind.PREMISES ? value : parent.unitName();
+        String roomNumber = kind == RegionKind.ROOM ? value : "";
+        boolean duplicate = regions.values().stream()
+                .filter(region -> parentCity.equals(region.parentCityId()) && kindOf(region) == kind)
+                .anyMatch(region -> region.streetName().equalsIgnoreCase(streetName)
+                        && region.houseNumber().equalsIgnoreCase(houseNumber)
+                        && region.entranceNumber().equalsIgnoreCase(entranceNumber)
+                        && region.unitName().equalsIgnoreCase(unitName)
+                        && region.roomNumber().equalsIgnoreCase(roomNumber));
+        if (duplicate) {
+            return Registration.failed(RegisterStatus.DUPLICATE_ADDRESS);
+        }
+
+        Region.Type type = switch (kind) {
+            case HOUSE -> Region.Type.BUILDING;
+            case ENTRANCE -> Region.Type.ENTRANCE;
+            default -> Region.Type.PROPERTY;
+        };
+        String prefix = switch (kind) {
+            case HOUSE -> "h";
+            case ENTRANCE -> "e";
+            case ROOM -> "r";
+            default -> "p";
+        };
+        Region created = new Region(
+                nextId(parentCity, prefix),
+                type,
+                dimension,
+                parentCity,
+                kind == RegionKind.ROOM ? parent.owner() : actor,
+                selection,
+                streetName,
+                houseNumber,
+                unitName
+        ).placeUnder(parent.id(), entranceNumber, roomNumber);
+        regions.put(created.id(), created);
+        setDirty();
+        return new Registration(RegisterStatus.OK, created);
+    }
+
+    /** A room is a separate unit only once it is rented out or belongs to someone else. */
+    private boolean isSeparateRoom(Region room, Region premises) {
+        return room.tenant() != null || room.rollingBack() || room.rentalSnapshotCount() > 0
+                || !room.owner().equals(premises.owner());
+    }
+
+    /** The property whose rights apply at the position: an occupied room, otherwise its premises. */
+    public Region effectivePropertyAt(BlockPos pos, String dimension) {
+        Region literal = findAt(pos, dimension, Region.Type.PROPERTY);
+        if (literal == null || !isRoom(literal)) {
+            return literal;
+        }
+        Region premises = parentOf(literal);
+        return isSeparateRoom(literal, premises) || !premises.contains(pos) ? literal : premises;
+    }
+
+    private static boolean hasLease(Region region) {
+        return region.tenant() != null || region.rollingBack() || region.rentalSnapshotCount() > 0;
+    }
+
+    /**
+     * Premises and the owner's own rooms inside them cannot be rented or sold independently at the same
+     * time. Rooms that belong to someone else do not restrict anything.
+     */
+    public boolean isFreeForDeal(Region property) {
+        if (property.type() != Region.Type.PROPERTY) {
+            return false;
+        }
+        if (isRoom(property)) {
+            Region premises = parentOf(property);
+            return !premises.owner().equals(property.owner())
+                    || !hasLease(premises) && premises.saleMode() == Region.SaleMode.NONE;
+        }
+        return childrenOf(property.id()).stream()
+                .filter(room -> room.owner().equals(property.owner()))
+                .noneMatch(room -> hasLease(room) || room.saleMode() != Region.SaleMode.NONE);
+    }
+
+    /** Moves the previous owner's rooms to the new owner of the premises. */
+    public void transferRooms(Region premises, UUID previousOwner, UUID newOwner) {
+        for (Region room : childrenOf(premises.id())) {
+            if (room.type() == Region.Type.PROPERTY && room.owner().equals(previousOwner)) {
+                room.transferOwnershipFromSale(newOwner);
+            }
+        }
+        setDirty();
+    }
+
+    public boolean changeOwner(Region property, UUID newOwner) {
+        if (property.type() != Region.Type.PROPERTY || property.tenant() != null || property.rollingBack()
+                || property.saleMode() != Region.SaleMode.NONE || !isFreeForDeal(property)) {
+            return false;
+        }
+        UUID previous = property.owner();
+        property.setOwner(newOwner);
+        if (!previous.equals(newOwner)) {
+            transferRooms(property, previous, newOwner);
+        }
+        setDirty();
+        return true;
+    }
+
+    /** Owners may remove their own rooms; everything else is removed by operators. */
+    public boolean isOwnRoom(Region region, UUID player) {
+        return region != null && isRoom(region) && region.owner().equals(player)
+                && parentOf(region).owner().equals(player);
+    }
+
+    private List<Region> subtree(Region root) {
+        List<Region> result = new ArrayList<>();
+        result.add(root);
+        for (int i = 0; i < result.size(); i++) {
+            Region current = result.get(i);
+            if (current.type() == Region.Type.CITY) {
+                regions.values().stream()
+                        .filter(region -> region.type() != Region.Type.CITY
+                                && current.id().equals(region.parentCityId()))
+                        .forEach(result::add);
+                break;
+            }
+            result.addAll(childrenOf(current.id()));
+        }
+        return result;
     }
 
     public long rentPeriodMillis() {
@@ -222,7 +507,8 @@ public final class RegionData extends SavedData {
                 || property.rentPriceCents() <= 0 || property.rollingBack()
                 || !property.marketplaceRentListed()
                 || System.currentTimeMillis() >= property.marketplaceRentExpiresAt()
-                || property.tenant() != null || property.owner().equals(player)) {
+                || property.tenant() != null || property.owner().equals(player)
+                || !isFreeForDeal(property)) {
             return false;
         }
         if (!property.applyForRental(player)) {
@@ -237,7 +523,8 @@ public final class RegionData extends SavedData {
         if (property == null || property.type() != Region.Type.PROPERTY
                 || !property.owner().equals(owner)
                 || !property.rentalApplicants().contains(applicant)
-                || property.tenant() != null || property.rollingBack()) {
+                || property.tenant() != null || property.rollingBack()
+                || !isFreeForDeal(property)) {
             return false;
         }
         long periodMillis = rentalPeriodFor(property);
@@ -277,12 +564,18 @@ public final class RegionData extends SavedData {
     }
 
     public Region rentedPropertyAt(BlockPos pos, String dimension) {
+        boolean insideLease = false;
         for (Region property : activeRentalRegions) {
             if (property.dimension().equals(dimension) && property.contains(pos)) {
-                return property;
+                insideLease = true;
+                break;
             }
         }
-        return null;
+        if (!insideLease) {
+            return null;
+        }
+        Region effective = effectivePropertyAt(pos, dimension);
+        return effective != null && effective.tenant() != null && !effective.rollingBack() ? effective : null;
     }
 
     public boolean hasRental(UUID tenant) {
@@ -290,14 +583,8 @@ public final class RegionData extends SavedData {
     }
 
     public Region tenantPropertyAt(UUID tenant, BlockPos pos, String dimension) {
-        for (Region property : activeRentalRegions) {
-            if (tenant.equals(property.tenant())
-                    && property.dimension().equals(dimension)
-                    && property.contains(pos)) {
-                return property;
-            }
-        }
-        return null;
+        Region property = rentedPropertyAt(pos, dimension);
+        return property != null && tenant.equals(property.tenant()) ? property : null;
     }
 
     public boolean recordRentalBlockChange(
@@ -371,33 +658,19 @@ public final class RegionData extends SavedData {
         if (!canDelete(id)) {
             return 0;
         }
-        Region region = regions.remove(id);
-        int deletedCount = 1;
-        if (region.type() == Region.Type.CITY) {
+        List<Region> removed = subtree(regions.get(id));
+        if (removed.get(0).type() == Region.Type.CITY) {
             cityTreasuries.remove(id);
-            int before = regions.size();
-            regions.values().removeIf(candidate -> candidate.type() == Region.Type.PROPERTY
-                    && id.equals(candidate.parentCityId()));
-            deletedCount += before - regions.size();
         }
+        removed.forEach(region -> regions.remove(region.id()));
         setDirty();
-        return deletedCount;
+        return removed.size();
     }
 
     public boolean canDelete(String id) {
         Region region = regions.get(id);
-        if (region == null || region.tenant() != null || region.rollingBack()
-                || region.saleMode() != Region.SaleMode.NONE
-                || region.rentalSnapshotCount() > 0) {
-            return false;
-        }
-        return region.type() != Region.Type.CITY || regions.values().stream()
-                .filter(candidate -> candidate.type() == Region.Type.PROPERTY)
-                .filter(candidate -> id.equals(candidate.parentCityId()))
-                .noneMatch(candidate -> candidate.tenant() != null
-                        || candidate.rollingBack()
-                        || candidate.saleMode() != Region.SaleMode.NONE
-                        || candidate.rentalSnapshotCount() > 0);
+        return region != null && subtree(region).stream()
+                .noneMatch(candidate -> hasLease(candidate) || candidate.saleMode() != Region.SaleMode.NONE);
     }
 
     public boolean merge(String id, Cuboid zone) {
@@ -409,12 +682,21 @@ public final class RegionData extends SavedData {
         return true;
     }
 
+    /** For properties the innermost region wins: a room before the premises around it. */
     public Region findAt(BlockPos pos, String dimension, Region.Type type) {
-        return regions.values().stream()
-                .filter(region -> region.type() == type)
-                .filter(region -> region.dimension().equals(dimension) && region.contains(pos))
-                .findFirst()
-                .orElse(null);
+        Region found = null;
+        for (Region region : regions.values()) {
+            if (region.type() != type || !region.dimension().equals(dimension) || !region.contains(pos)) {
+                continue;
+            }
+            if (type != Region.Type.PROPERTY || isRoom(region)) {
+                return region;
+            }
+            if (found == null) {
+                found = region;
+            }
+        }
+        return found;
     }
 
     public boolean setSelectionPoint(UUID player, BlockPos pos) {

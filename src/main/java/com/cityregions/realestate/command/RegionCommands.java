@@ -7,6 +7,7 @@ import com.cityregions.realestate.permission.PermissionLevels;
 import com.cityregions.realestate.region.Cuboid;
 import com.cityregions.realestate.region.Region;
 import com.cityregions.realestate.region.RegionData;
+import com.cityregions.realestate.region.RegionKind;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.BoolArgumentType;
 import com.mojang.brigadier.arguments.DoubleArgumentType;
@@ -44,16 +45,24 @@ public final class RegionCommands {
                                                 context.getSource(),
                                                 StringArgumentType.getString(context, "id")
                                         )))))
-                .then(Commands.literal("property")
+                .then(Commands.literal("house")
                         .then(Commands.literal("create")
                                 .requires(PermissionLevels::canManageRegions)
-                                .then(Commands.argument("id", StringArgumentType.word())
-                                        .then(Commands.argument("city", StringArgumentType.word())
-                                                .executes(context -> createProperty(
+                                .then(Commands.argument("street", StringArgumentType.string())
+                                        .then(Commands.argument("number", StringArgumentType.greedyString())
+                                                .executes(context -> registerFromCommand(
                                                         context.getSource(),
-                                                        StringArgumentType.getString(context, "id"),
-                                                        StringArgumentType.getString(context, "city")
+                                                        RegionKind.HOUSE,
+                                                        "",
+                                                        StringArgumentType.getString(context, "street"),
+                                                        StringArgumentType.getString(context, "number")
                                                 ))))))
+                .then(numberedCreate("entrance", RegionKind.ENTRANCE, true))
+                .then(numberedCreate("premises", RegionKind.PREMISES, true))
+                .then(numberedCreate("room", RegionKind.ROOM, false)
+                        .then(Commands.literal("marker")
+                                .executes(context -> giveRoomMarker(context.getSource().getPlayerOrException())
+                                        ? 1 : 0)))
                 .then(Commands.literal("merge")
                         .requires(PermissionLevels::canManageRegions)
                         .then(Commands.argument("id", StringArgumentType.word())
@@ -205,67 +214,103 @@ public final class RegionCommands {
         return 1;
     }
 
-    private static int createCity(CommandSourceStack source, String id) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
-        ServerPlayer player = source.getPlayerOrException();
-        Cuboid selection = selection(source, player);
-        if (selection == null) {
+    private static com.mojang.brigadier.builder.LiteralArgumentBuilder<CommandSourceStack> numberedCreate(
+            String name,
+            RegionKind kind,
+            boolean operatorOnly
+    ) {
+        return Commands.literal(name)
+                .then(Commands.literal("create")
+                        .requires(source -> !operatorOnly || PermissionLevels.canManageRegions(source))
+                        .then(Commands.argument("number", StringArgumentType.greedyString())
+                                .executes(context -> registerFromCommand(
+                                        context.getSource(),
+                                        kind,
+                                        "",
+                                        "",
+                                        StringArgumentType.getString(context, "number")
+                                ))));
+    }
+
+    private static int createCity(CommandSourceStack source, String id)
+            throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        return registerFromCommand(source, RegionKind.CITY, id, "", "");
+    }
+
+    private static int registerFromCommand(
+            CommandSourceStack source,
+            RegionKind kind,
+            String cityId,
+            String street,
+            String number
+    ) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        RegionData.Registration result = register(source.getPlayerOrException(), kind, cityId, street, number);
+        Component message = registrationMessage(result);
+        if (result.status() != RegionData.RegisterStatus.OK) {
+            source.sendFailure(message);
             return 0;
         }
-        Cuboid cityZone = RegionData.fullHeightCityZone(player.serverLevel(), selection);
-        Region region = new Region(
-                id,
-                Region.Type.CITY,
-                player.level().dimension().location().toString(),
-                null,
-                player.getUUID(),
-                cityZone
-        );
-        if (!RegionData.get(player.serverLevel()).create(region)) {
-            source.sendFailure(Component.literal("Регион с таким ID уже существует."));
-            return 0;
-        }
-        source.sendSuccess(() -> Component.literal("Город создан: " + id), true);
+        source.sendSuccess(() -> message, true);
         return 1;
     }
 
-    private static int createProperty(CommandSourceStack source, String id, String cityId) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
-        ServerPlayer player = source.getPlayerOrException();
+    /** Shared by the commands and the GUI; the permission rules live in RegionData.register. */
+    public static RegionData.Registration register(
+            ServerPlayer player,
+            RegionKind kind,
+            String cityId,
+            String street,
+            String number
+    ) {
         RegionData data = RegionData.get(player.serverLevel());
-        Region city = data.region(cityId);
-        if (city == null || city.type() != Region.Type.CITY
-                || !city.dimension().equals(player.level().dimension().location().toString())) {
-            source.sendFailure(Component.literal("Город не найден в этом измерении."));
-            return 0;
+        boolean operator = PermissionLevels.canManageRegions(player.createCommandSourceStack());
+        if (!operator && PermissionLevels.effectiveLevel(player) < 2) {
+            return new RegionData.Registration(RegionData.RegisterStatus.NOT_ALLOWED, null);
         }
-        Cuboid selection = selection(source, player);
-        if (selection == null) {
-            return 0;
+        Cuboid selected = data.selection(player.getUUID());
+        if (selected == null) {
+            return new RegionData.Registration(RegionData.RegisterStatus.INVALID_INPUT, null);
         }
-        boolean contained = false;
-        for (Cuboid zone : city.zones()) {
-            if (zone.contains(selection)) {
-                contained = true;
-                break;
+        return data.register(
+                kind,
+                cityId,
+                player.level().dimension().location().toString(),
+                selected,
+                RegionData.fullHeightCityZone(player.serverLevel(), selected),
+                street,
+                number,
+                player.getUUID(),
+                operator
+        );
+    }
+
+    public static Component registrationMessage(RegionData.Registration result) {
+        if (result.status() == RegionData.RegisterStatus.OK) {
+            return Component.translatable("gui.cityregions_realestate.created", result.region().id());
+        }
+        return Component.translatable("gui.cityregions_realestate.register."
+                + result.status().name().toLowerCase(java.util.Locale.ROOT));
+    }
+
+    public static boolean ownsPremises(ServerPlayer player) {
+        RegionData data = RegionData.get(player.serverLevel());
+        return data.regions().stream().anyMatch(region -> region.type() == Region.Type.PROPERTY
+                && !data.isRoom(region) && region.owner().equals(player.getUUID()));
+    }
+
+    public static boolean giveRoomMarker(ServerPlayer player) {
+        if (PermissionLevels.effectiveLevel(player) < 2 || !ownsPremises(player)) {
+            player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.permission_denied"));
+            return false;
+        }
+        if (!player.getInventory().contains(new ItemStack(ModItems.ROOM_MARKER.get()))) {
+            ItemStack marker = new ItemStack(ModItems.ROOM_MARKER.get());
+            if (!player.getInventory().add(marker)) {
+                player.drop(marker, false);
             }
         }
-        if (!contained) {
-            source.sendFailure(Component.literal("Квартира должна целиком находиться в одном кубе города."));
-            return 0;
-        }
-        Region property = new Region(
-                id,
-                Region.Type.PROPERTY,
-                city.dimension(),
-                cityId,
-                player.getUUID(),
-                selection
-        );
-        if (!data.create(property)) {
-            source.sendFailure(Component.literal("Регион с таким ID уже существует."));
-            return 0;
-        }
-        source.sendSuccess(() -> Component.literal("Объект недвижимости создан: " + id), true);
-        return 1;
+        player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.marker_given"));
+        return true;
     }
 
     private static int merge(CommandSourceStack source, String id) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
@@ -291,12 +336,8 @@ public final class RegionCommands {
         Cuboid areaToMerge = region.type() == Region.Type.CITY
                 ? RegionData.fullHeightCityZone(player.serverLevel(), selected)
                 : selected;
-        if (region.type() != Region.Type.CITY) {
-            Region city = RegionData.get(player.serverLevel()).region(region.parentCityId());
-            boolean contained = city != null && city.zones().stream().anyMatch(zone -> zone.contains(areaToMerge));
-            if (!contained) {
-                return new MergeResult(false, Component.translatable("gui.cityregions_realestate.merge_outside_city"));
-            }
+        if (!RegionData.get(player.serverLevel()).canExtend(region, areaToMerge)) {
+            return new MergeResult(false, Component.translatable("gui.cityregions_realestate.merge_outside_parent"));
         }
         if (!RegionData.get(player.serverLevel()).merge(id, areaToMerge)) {
             return new MergeResult(false, Component.translatable("gui.cityregions_realestate.merge_failed"));
@@ -382,8 +423,10 @@ public final class RegionCommands {
             ));
             return 0;
         }
-        region.setOwner(profiles.iterator().next().getId());
-        data.setDirty();
+        if (!data.changeOwner(region, profiles.iterator().next().getId())) {
+            source.sendFailure(Component.translatable("economy.cityregions_realestate.owner_change_denied"));
+            return 0;
+        }
         source.sendSuccess(() -> Component.literal("Владелец объекта обновлен."), true);
         return 1;
     }

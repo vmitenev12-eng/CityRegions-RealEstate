@@ -422,9 +422,7 @@ public final class RentalManagementScreen extends Screen {
     }
 
     private String propertyLabel(RegionInfo property) {
-        String address = property.streetName().isBlank()
-                ? property.id()
-                : property.streetName() + " " + property.houseNumber() + ", " + property.unitName();
+        String address = address(property);
         if (listMode == PropertyListMode.AUCTIONS && property.auctionListed()) {
             return address + " — " + property.auctionPriceCents() / 100.0;
         }
@@ -441,6 +439,13 @@ public final class RentalManagementScreen extends Screen {
         return property.rentPriceCents() > 0
                 ? address + " — " + property.rentPriceCents() / 100.0
                 : address;
+    }
+
+    private static String address(RegionInfo property) {
+        return property.streetName().isBlank()
+                ? property.id()
+                : AddressText.of(property.streetName(), property.houseNumber(), property.entranceNumber(),
+                        property.unitName(), property.roomNumber());
     }
 
     private void addApplicantControls(int left, int top, int panelWidth) {
@@ -695,17 +700,7 @@ public final class RentalManagementScreen extends Screen {
                                 : selected.ownerName()
                 ),
                 left + 10, top + infoTop, 0xFFD0D8E2);
-        graphics.drawString(font, Component.translatable(
-                        "gui.cityregions_realestate.property_address",
-                        selected.streetName().isBlank()
-                                ? Component.translatable("gui.cityregions_realestate.legacy_street").getString()
-                                : selected.streetName(),
-                        selected.houseNumber().isBlank()
-                                ? Component.translatable("gui.cityregions_realestate.legacy_house").getString()
-                                : selected.houseNumber(),
-                        selected.unitName().isBlank() ? selected.id() : selected.unitName()
-                ),
-                left + 10, top + infoTop + 14, 0xFFD0D8E2);
+        graphics.drawString(font, address(selected), left + 10, top + infoTop + 14, 0xFFD0D8E2);
         if (isOwner() && saleSettings) {
             renderSaleSettings(graphics, left, top);
             return;

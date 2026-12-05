@@ -3,6 +3,7 @@ package com.cityregions.realestate.region;
 import com.cityregions.realestate.economy.RentalService;
 import com.cityregions.realestate.economy.PropertyTradeService;
 import com.cityregions.realestate.network.RegionNetwork;
+import com.cityregions.realestate.item.ModItems;
 import com.cityregions.realestate.item.TradeSignItem;
 import com.cityregions.realestate.permission.PermissionLevels;
 import net.minecraft.core.BlockPos;
@@ -170,6 +171,11 @@ public final class RegionEvents {
         if (!(event.getEntity() instanceof ServerPlayer player)) {
             return;
         }
+        if (event.getItemStack().is(ModItems.ROOM_MARKER.get())) {
+            // The marker only selects points inside the holder's own premises, so the block is not used.
+            event.setUseBlock(net.minecraftforge.eventbus.api.Event.Result.DENY);
+            return;
+        }
         BlockPos target = event.getPos();
         RegionData data = RegionData.get(player.serverLevel());
         String dimension = player.level().dimension().location().toString();
@@ -229,8 +235,8 @@ public final class RegionEvents {
         }
         RegionData data = RegionData.get(level);
         String dimension = level.dimension().location().toString();
-        Region source = data.findAt(event.getLiquidPos(), dimension, Region.Type.PROPERTY);
-        Region destination = data.findAt(event.getPos(), dimension, Region.Type.PROPERTY);
+        Region source = data.effectivePropertyAt(event.getLiquidPos(), dimension);
+        Region destination = data.effectivePropertyAt(event.getPos(), dimension);
         if ((source != null || destination != null)
                 && (source == null || destination == null || !source.id().equals(destination.id()))) {
             event.setNewState(event.getOriginalState());
@@ -261,7 +267,8 @@ public final class RegionEvents {
         RegionData data = RegionData.get(player.serverLevel());
         updateCityPresence(player, data);
         if (player.tickCount % 10 == 0
-                && PermissionLevels.canManageRegions(player.createCommandSourceStack())) {
+                && (PermissionLevels.canManageRegions(player.createCommandSourceStack())
+                || player.isHolding(ModItems.ROOM_MARKER.get()))) {
             Cuboid selection = data.selection(player.getUUID());
             if (selection != null) {
                 showSelection(player, selection);
@@ -343,8 +350,10 @@ public final class RegionEvents {
 
         String dimension = player.level().dimension().location().toString();
         Region city = data.findAt(pos, dimension, Region.Type.CITY);
-        Region property = data.findAt(pos, dimension, Region.Type.PROPERTY);
-        if (property != null && property.isBlacklisted(player.getUUID())) {
+        Region property = data.effectivePropertyAt(pos, dimension);
+        Region innermost = data.findAt(pos, dimension, Region.Type.PROPERTY);
+        if (property != null && property.isBlacklisted(player.getUUID())
+                || innermost != null && innermost.isBlacklisted(player.getUUID())) {
             return false;
         }
         if (city != null && city.isBlacklisted(player.getUUID())) {
@@ -376,7 +385,7 @@ public final class RegionEvents {
     public static boolean isRentalGraceBlock(ServerPlayer player, BlockPos pos) {
         RegionData data = RegionData.get(player.serverLevel());
         String dimension = player.level().dimension().location().toString();
-        Region property = data.findAt(pos, dimension, Region.Type.PROPERTY);
+        Region property = data.effectivePropertyAt(pos, dimension);
         return property != null
                 && player.getUUID().equals(property.tenant())
                 && property.graceDeadlineAt() > System.currentTimeMillis();
@@ -400,7 +409,7 @@ public final class RegionEvents {
         }
 
         for (net.minecraft.core.Direction side : box.boundaryFaces()) {
-            Region property = data.findAt(targetPos.relative(side), dimension, Region.Type.PROPERTY);
+            Region property = data.effectivePropertyAt(targetPos.relative(side), dimension);
             if (property == null || property.isBlacklisted(player.getUUID())
                     || !(property.owner().equals(player.getUUID()) || property.isMember(player.getUUID()))) {
                 continue;
@@ -435,8 +444,8 @@ public final class RegionEvents {
 
     private static boolean propertyDefault(Region.Flag flag) {
         return switch (flag) {
-            case BUILD, CONTAINERS, USE_BEDS -> true;
-            case INTERACT, PVP, HARM_PASSIVE -> false;
+            case BUILD, INTERACT, CONTAINERS, USE_BEDS -> true;
+            case PVP, HARM_PASSIVE -> false;
         };
     }
 

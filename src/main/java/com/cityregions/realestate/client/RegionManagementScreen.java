@@ -10,6 +10,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.api.distmarker.OnlyIn;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.Consumer;
@@ -21,7 +22,7 @@ public final class RegionManagementScreen extends Screen {
     private static final int PAGE_SIZE_LIMIT = 7;
     private static final String LEGACY_STREET = "\u0000legacy-street";
     private static final String LEGACY_HOUSE = "\u0000legacy-house";
-    private static final String LEGACY_UNIT_PREFIX = "\u0000legacy-unit:";
+    private static final String LEGACY_ENTRANCE = "\u0000legacy-entrance";
 
     private final List<RegionInfo> regions;
     private final boolean canManage;
@@ -36,7 +37,7 @@ public final class RegionManagementScreen extends Screen {
     private int pageSize;
     private String selectedStreet = "";
     private String selectedHouse = "";
-    private String selectedUnit = "";
+    private String selectedEntrance = "";
 
     private RegionManagementScreen(
             List<RegionInfo> regions,
@@ -55,6 +56,10 @@ public final class RegionManagementScreen extends Screen {
                 view = detailsScreen ? View.DETAILS : View.STREETS;
             } else {
                 selectedCityId = selected.parentCityId();
+                selectedStreet = selected.streetName().isBlank() ? LEGACY_STREET : selected.streetName();
+                selectedHouse = selected.houseNumber().isBlank() ? LEGACY_HOUSE : selected.houseNumber();
+                selectedEntrance = selected.entranceNumber().isBlank()
+                        ? LEGACY_ENTRANCE : selected.entranceNumber();
                 view = View.DETAILS;
             }
         }
@@ -99,8 +104,9 @@ public final class RegionManagementScreen extends Screen {
             }
             case STREETS -> buildAddressChoices(Filter.STREET);
             case HOUSES -> buildAddressChoices(Filter.HOUSE);
-            case UNITS -> buildAddressChoices(Filter.UNIT);
-            case PROPERTIES -> buildPropertyList();
+            case ENTRANCES -> buildAddressChoices(Filter.ENTRANCE);
+            case UNITS -> buildUnitList();
+            case ROOMS -> buildRoomList();
             case DETAILS -> buildDetails();
             case DELETE_CONFIRMATION -> buildDeleteConfirmation();
         }
@@ -111,43 +117,69 @@ public final class RegionManagementScreen extends Screen {
         addPagination(entries, listTop + pageSize * 22 + 3);
     }
 
-    private void buildPropertyList() {
+    private void addBackButton(Runnable action) {
         addRenderableWidget(Button.builder(
                 Component.translatable("gui.cityregions_realestate.back"),
                 button -> {
-                    view = View.UNITS;
                     page = 0;
+                    action.run();
                     rebuildRegionWidgets();
                 }
         ).bounds(left + 8, top + 22, buttonWidth(72), 20).build());
-        List<RegionInfo> entries = filteredProperties();
-        pageSize = Math.max(1, Math.min(PAGE_SIZE_LIMIT, (panelHeight - 101) / 22));
-        int listTop = top + 48;
-        buildRegionList(entries, entry -> openDetails(entry.id()), listTop);
+    }
+
+    private void addTopRightButton(String translationKey, Runnable action) {
+        addRenderableWidget(Button.builder(
+                Component.translatable(translationKey),
+                button -> action.run()
+        ).bounds(left + panelWidth - buttonWidth(130) - 8, top + 22, buttonWidth(130), 20).build());
+    }
+
+    private void buildUnitList() {
+        addBackButton(() -> view = selectedEntrance.equals(LEGACY_ENTRANCE) && entranceChoices().size() <= 1
+                ? View.HOUSES : View.ENTRANCES);
+        RegionInfo entrance = structure("ENTRANCE");
+        if (canManage && entrance != null) {
+            addTopRightButton("gui.cityregions_realestate.manage_entrance", () -> {
+                openDetails(entrance.id());
+            });
+        }
+        buildRegionList(unitEntries(), entry -> openDetails(entry.id()), top + 48);
+        addFooter();
+    }
+
+    private void buildRoomList() {
+        RegionInfo premises = selectedRegion();
+        if (premises == null) {
+            view = View.CITIES;
+            rebuildRegionWidgets();
+            return;
+        }
+        addBackButton(() -> view = View.DETAILS);
+        if (isOwnedByViewer(premises)) {
+            addTopRightButton("gui.cityregions_realestate.get_marker",
+                    () -> RegionNetwork.requestRoomMarker(premises.id()));
+        }
+        buildRegionList(roomsOf(premises.id()), entry -> openDetails(entry.id()), top + 48);
         addFooter();
     }
 
     private void buildAddressChoices(Filter filter) {
         List<String> entries = filterChoices(filter);
-        pageSize = Math.max(1, Math.min(PAGE_SIZE_LIMIT, (panelHeight - 101) / 22));
-        addRenderableWidget(Button.builder(
-                Component.translatable("gui.cityregions_realestate.back"),
-                button -> {
-                    if (filter == Filter.STREET) {
-                        view = View.CITIES;
-                        selectedId = "";
-                    } else {
-                        view = filter == Filter.HOUSE ? View.STREETS : View.HOUSES;
-                    }
-                    page = 0;
-                    rebuildRegionWidgets();
-                }
-        ).bounds(left + 8, top + 22, buttonWidth(72), 20).build());
+        addBackButton(() -> {
+            if (filter == Filter.STREET) {
+                view = View.CITIES;
+                selectedId = "";
+            } else {
+                view = filter == Filter.HOUSE ? View.STREETS : View.HOUSES;
+            }
+        });
         if (filter == Filter.STREET) {
-            addRenderableWidget(Button.builder(
-                    Component.translatable("gui.cityregions_realestate.manage_city"),
-                    button -> openDetails(selectedCityId)
-            ).bounds(left + panelWidth - buttonWidth(110) - 8, top + 22, buttonWidth(110), 20).build());
+            addTopRightButton("gui.cityregions_realestate.manage_city", () -> openDetails(selectedCityId));
+        }
+        RegionInfo house = filter == Filter.ENTRANCE ? structure("BUILDING") : null;
+        if (canManage && house != null) {
+            addTopRightButton("gui.cityregions_realestate.manage_house", () -> openDetails(house.id()));
         }
         for (int row = 0; row < pageSize; row++) {
             int index = page * pageSize + row;
@@ -168,23 +200,19 @@ public final class RegionManagementScreen extends Screen {
         switch (filter) {
             case STREET -> {
                 selectedStreet = choice;
-                selectedHouse = "";
-                selectedUnit = "";
                 view = View.HOUSES;
             }
             case HOUSE -> {
                 selectedHouse = choice;
-                selectedUnit = "";
-                view = View.UNITS;
+                selectedEntrance = LEGACY_ENTRANCE;
+                // Addresses made before entrances existed go straight to the premises.
+                List<String> entrances = entranceChoices();
+                view = structure("BUILDING") == null && entrances.equals(List.of(LEGACY_ENTRANCE))
+                        ? View.UNITS : View.ENTRANCES;
             }
-            case UNIT -> {
-                selectedUnit = choice;
-                List<RegionInfo> matches = filteredProperties();
-                if (matches.size() == 1) {
-                    openDetails(matches.get(0).id());
-                    return;
-                }
-                view = View.PROPERTIES;
+            case ENTRANCE -> {
+                selectedEntrance = choice;
+                view = View.UNITS;
             }
         }
         page = 0;
@@ -209,29 +237,41 @@ public final class RegionManagementScreen extends Screen {
 
     private void buildDetails() {
         RegionInfo selected = selectedRegion();
-        addRenderableWidget(Button.builder(
-                Component.translatable("gui.cityregions_realestate.back"),
-                button -> {
-                    if (selected != null && selected.type().equals(Region.Type.CITY.name())) {
-                        view = View.STREETS;
-                        page = 0;
+        addBackButton(() -> {
+            if (selected == null) {
+                view = View.CITIES;
+                return;
+            }
+            switch (selected.type()) {
+                case "CITY" -> view = View.STREETS;
+                case "BUILDING" -> view = View.ENTRANCES;
+                case "ENTRANCE" -> view = View.UNITS;
+                default -> {
+                    if (isRoom(selected)) {
+                        selectedId = selected.parentRegionId();
+                        view = View.ROOMS;
                     } else {
-                        view = View.PROPERTIES;
-                        page = pageFor(filteredProperties(), selectedId);
+                        view = View.UNITS;
+                        page = pageFor(unitEntries(), selected.id());
                     }
-                    rebuildRegionWidgets();
                 }
-        ).bounds(left + 8, top + 22, buttonWidth(72), 20).build());
+            }
+        });
         if (selected == null) {
             return;
         }
-        if (canManage) {
-            int sideButtonWidth = buttonWidth(72);
+        boolean property = selected.type().equals(Region.Type.PROPERTY.name());
+        boolean structure = selected.type().equals("BUILDING") || selected.type().equals("ENTRANCE");
+        boolean mayDelete = canManage || isOwnRoom(selected);
+        int sideButtonWidth = buttonWidth(72);
+        if (canManage && !structure) {
             addRenderableWidget(Button.builder(
                     Component.translatable("gui.cityregions_realestate.access"),
                     button -> RegionNetwork.requestAccessRefresh(selected.id())
             ).bounds(left + sideButtonWidth + 12, top + 22,
                     Math.max(40, panelWidth - sideButtonWidth * 2 - 24), 20).build());
+        }
+        if (mayDelete) {
             addRenderableWidget(Button.builder(
                     Component.translatable("gui.cityregions_realestate.delete"),
                     button -> {
@@ -241,23 +281,44 @@ public final class RegionManagementScreen extends Screen {
             ).bounds(left + panelWidth - sideButtonWidth - 8, top + 22, sideButtonWidth, 20).build());
         }
 
-        int actionY = top + (canManage ? 46 : 22);
-        int actionWidth = canManage ? (panelWidth - 30) / 2 : panelWidth - 20;
+        int actionY = top + (canManage || mayDelete ? 46 : 22);
+        List<Button.Builder> actions = new ArrayList<>();
         if (canManage) {
-            addRenderableWidget(Button.builder(
+            actions.add(Button.builder(
                     Component.translatable("gui.cityregions_realestate.merge_zone"),
                     button -> RegionNetwork.requestMergeSelection(selected.id())
-            ).bounds(left + 10, actionY, actionWidth, 20).build());
+            ));
         }
-        addRenderableWidget(Button.builder(
-                Component.translatable("economy.cityregions_realestate.open_rental"),
-                button -> RegionNetwork.requestOpenRental(selected.id())
-        ).bounds(left + (canManage ? actionWidth + 20 : 10), actionY, actionWidth, 20).build());
+        if (!structure) {
+            actions.add(Button.builder(
+                    Component.translatable("economy.cityregions_realestate.open_rental"),
+                    button -> RegionNetwork.requestOpenRental(selected.id())
+            ));
+        }
+        if (property && !isRoom(selected)
+                && (isOwnedByViewer(selected) || !roomsOf(selected.id()).isEmpty())) {
+            actions.add(Button.builder(
+                    Component.translatable("gui.cityregions_realestate.rooms", roomsOf(selected.id()).size()),
+                    button -> {
+                        view = View.ROOMS;
+                        page = 0;
+                        rebuildRegionWidgets();
+                    }
+            ));
+        }
+        if (!actions.isEmpty()) {
+            int actionWidth = (panelWidth - 20 - 6 * (actions.size() - 1)) / actions.size();
+            for (int i = 0; i < actions.size(); i++) {
+                addRenderableWidget(actions.get(i)
+                        .bounds(left + 10 + i * (actionWidth + 6), actionY, actionWidth, 20)
+                        .build());
+            }
+        }
 
         boolean compact = panelHeight < 220;
         int flagsTop = compact ? top + panelHeight - 72 : top + 178;
         int flagWidth = (panelWidth - 30) / 2;
-        for (Region.Flag flag : canManage ? Region.Flag.values() : new Region.Flag[0]) {
+        for (Region.Flag flag : canManage && !structure ? Region.Flag.values() : new Region.Flag[0]) {
             int ordinal = flag.ordinal();
             int row = ordinal / 2;
             int column = ordinal % 2;
@@ -298,29 +359,91 @@ public final class RegionManagementScreen extends Screen {
         ).bounds(left + 26 + buttonWidth, top + panelHeight - 30, buttonWidth, 20).build());
     }
 
+    /** Houses, entrances and premises of the selected city; rooms are listed under their premises. */
+    private List<RegionInfo> addressed() {
+        return regions.stream()
+                .filter(region -> !region.type().equals(Region.Type.CITY.name())
+                        && region.parentCityId().equals(selectedCityId)
+                        && !isRoom(region))
+                .toList();
+    }
+
     private List<String> filterChoices(Filter filter) {
         return switch (filter) {
-            case STREET -> properties().stream()
-                    .map(property -> property.streetName().isBlank() ? LEGACY_STREET : property.streetName())
+            case STREET -> addressed().stream()
+                    .map(region -> region.streetName().isBlank() ? LEGACY_STREET : region.streetName())
                     .distinct()
                     .sorted(NaturalStringComparator.INSTANCE)
                     .toList();
-            case HOUSE -> properties().stream()
+            case HOUSE -> addressed().stream()
                     .filter(this::matchesSelectedStreet)
-                    .map(property -> property.houseNumber().isBlank() ? LEGACY_HOUSE : property.houseNumber())
+                    .map(region -> region.houseNumber().isBlank() ? LEGACY_HOUSE : region.houseNumber())
                     .distinct()
                     .sorted(NaturalStringComparator.INSTANCE)
                     .toList();
-            case UNIT -> properties().stream()
-                    .filter(this::matchesSelectedStreet)
-                    .filter(this::matchesSelectedHouse)
-                    .map(property -> property.unitName().isBlank()
-                            ? LEGACY_UNIT_PREFIX + property.id()
-                            : property.unitName())
-                    .distinct()
-                    .sorted(NaturalStringComparator.INSTANCE)
-                    .toList();
+            case ENTRANCE -> entranceChoices();
         };
+    }
+
+    private List<String> entranceChoices() {
+        return addressed().stream()
+                .filter(this::matchesSelectedStreet)
+                .filter(this::matchesSelectedHouse)
+                .filter(region -> !region.type().equals("BUILDING"))
+                .map(region -> region.entranceNumber().isBlank() ? LEGACY_ENTRANCE : region.entranceNumber())
+                .distinct()
+                .sorted(NaturalStringComparator.INSTANCE)
+                .toList();
+    }
+
+    /** The house or entrance region at the current address position, if one is registered. */
+    private RegionInfo structure(String type) {
+        return addressed().stream()
+                .filter(region -> region.type().equals(type))
+                .filter(this::matchesSelectedStreet)
+                .filter(this::matchesSelectedHouse)
+                .filter(region -> type.equals("BUILDING")
+                        || region.entranceNumber().equalsIgnoreCase(selectedEntrance))
+                .findFirst()
+                .orElse(null);
+    }
+
+    private List<RegionInfo> unitEntries() {
+        return addressed().stream()
+                .filter(region -> region.type().equals(Region.Type.PROPERTY.name()))
+                .filter(this::matchesSelectedStreet)
+                .filter(this::matchesSelectedHouse)
+                .filter(region -> selectedEntrance.equals(LEGACY_ENTRANCE)
+                        ? region.entranceNumber().isBlank()
+                        : region.entranceNumber().equalsIgnoreCase(selectedEntrance))
+                .sorted((first, second) -> NaturalStringComparator.INSTANCE.compare(
+                        first.unitName(), second.unitName()))
+                .toList();
+    }
+
+    private List<RegionInfo> roomsOf(String premisesId) {
+        return regions.stream()
+                .filter(region -> region.type().equals(Region.Type.PROPERTY.name())
+                        && region.parentRegionId().equals(premisesId))
+                .sorted((first, second) -> NaturalStringComparator.INSTANCE.compare(
+                        first.roomNumber(), second.roomNumber()))
+                .toList();
+    }
+
+    private boolean isRoom(RegionInfo region) {
+        RegionInfo parent = regionById(region.parentRegionId());
+        return region.type().equals(Region.Type.PROPERTY.name())
+                && parent != null && parent.type().equals(Region.Type.PROPERTY.name());
+    }
+
+    private boolean isOwnedByViewer(RegionInfo region) {
+        net.minecraft.client.player.LocalPlayer player = net.minecraft.client.Minecraft.getInstance().player;
+        return player != null && region.ownerId().equals(player.getUUID().toString());
+    }
+
+    private boolean isOwnRoom(RegionInfo region) {
+        return isRoom(region) && isOwnedByViewer(region)
+                && isOwnedByViewer(regionById(region.parentRegionId()));
     }
 
     private Component addressChoiceLabel(Filter filter, String value, int maxWidth) {
@@ -330,11 +453,11 @@ public final class RegionManagementScreen extends Screen {
         if (value.equals(LEGACY_HOUSE)) {
             return Component.translatable("gui.cityregions_realestate.legacy_house");
         }
-        if (filter == Filter.UNIT && value.startsWith(LEGACY_UNIT_PREFIX)) {
-            return Component.translatable(
-                    "gui.cityregions_realestate.legacy_unit",
-                    font.plainSubstrByWidth(value.substring(LEGACY_UNIT_PREFIX.length()), maxWidth - 90)
-            );
+        if (value.equals(LEGACY_ENTRANCE)) {
+            return Component.translatable("gui.cityregions_realestate.legacy_entrance");
+        }
+        if (filter == Filter.ENTRANCE) {
+            return Component.translatable("gui.cityregions_realestate.address.entrance", value);
         }
         return Component.literal(font.plainSubstrByWidth(value, maxWidth));
     }
@@ -402,8 +525,16 @@ public final class RegionManagementScreen extends Screen {
         int buttonWidth = (panelWidth - 24 - gap * 3) / 4;
         int y = top + panelHeight - 26;
         addRenderableWidget(Button.builder(
-                Component.translatable("gui.cityregions_realestate.wand_short"),
-                button -> RegionNetwork.requestWand()
+                Component.translatable(canManage
+                        ? "gui.cityregions_realestate.wand_short"
+                        : "gui.cityregions_realestate.marker_short"),
+                button -> {
+                    if (canManage) {
+                        RegionNetwork.requestWand();
+                    } else {
+                        RegionNetwork.requestRoomMarker(selectedId);
+                    }
+                }
         ).bounds(left + 8, y, buttonWidth, 20).build());
         addRenderableWidget(Button.builder(
                 Component.translatable("economy.cityregions_realestate.marketplace"),
@@ -424,7 +555,7 @@ public final class RegionManagementScreen extends Screen {
         selectedId = city.id();
         selectedStreet = "";
         selectedHouse = "";
-        selectedUnit = "";
+        selectedEntrance = "";
         view = View.STREETS;
         page = 0;
         rebuildRegionWidgets();
@@ -441,7 +572,11 @@ public final class RegionManagementScreen extends Screen {
         renderBackground(graphics);
         graphics.fill(left, top, left + panelWidth, top + panelHeight, 0xE8101722);
         graphics.renderOutline(left, top, panelWidth, panelHeight, 0xFF65758B);
-        graphics.drawCenteredString(font, title, width / 2, top + 7, 0xFFFFFFFF);
+        boolean browsing = view == View.STREETS || view == View.HOUSES || view == View.ENTRANCES
+                || view == View.UNITS;
+        if (!browsing) {
+            graphics.drawCenteredString(font, title, width / 2, top + 7, 0xFFFFFFFF);
+        }
 
         if (view == View.CITIES) {
             graphics.drawString(font, Component.translatable("gui.cityregions_realestate.cities"),
@@ -450,42 +585,40 @@ public final class RegionManagementScreen extends Screen {
                 drawClipped(graphics, Component.translatable("gui.cityregions_realestate.empty_cities"),
                         left + 12, top + 52, panelWidth - 24);
             }
-        } else if (view == View.STREETS || view == View.HOUSES || view == View.UNITS) {
-            RegionInfo city = regionById(selectedCityId);
-            String cityName = city == null ? "" : city.id();
+        } else if (view == View.STREETS || view == View.HOUSES || view == View.ENTRANCES
+                || view == View.UNITS) {
             Component heading = switch (view) {
-                case STREETS -> Component.translatable("gui.cityregions_realestate.street_choices", cityName);
+                case STREETS -> Component.translatable(
+                        "gui.cityregions_realestate.street_choices", selectedCityId);
                 case HOUSES -> Component.translatable(
                         "gui.cityregions_realestate.house_choices",
-                        displaySelection(Filter.STREET, selectedStreet)
-                );
-                case UNITS -> Component.translatable(
+                        displaySelection(Filter.STREET, selectedStreet));
+                case ENTRANCES -> Component.translatable(
+                        "gui.cityregions_realestate.entrance_choices",
+                        displaySelection(Filter.STREET, selectedStreet),
+                        displaySelection(Filter.HOUSE, selectedHouse));
+                default -> Component.translatable(
                         "gui.cityregions_realestate.unit_choices",
                         displaySelection(Filter.STREET, selectedStreet),
-                        displaySelection(Filter.HOUSE, selectedHouse)
-                );
-                default -> throw new IllegalStateException("Unexpected address selection view " + view);
+                        displaySelection(Filter.HOUSE, selectedHouse));
             };
-            drawClipped(graphics, heading, left + 10, top + 30, panelWidth - 20);
-            Filter filter = switch (view) {
-                case STREETS -> Filter.STREET;
-                case HOUSES -> Filter.HOUSE;
-                case UNITS -> Filter.UNIT;
-                default -> throw new IllegalStateException("Unexpected address selection view " + view);
+            // The row below holds buttons, so the heading takes the place of the title.
+            graphics.drawCenteredString(font, font.plainSubstrByWidth(heading.getString(), panelWidth - 20),
+                    width / 2, top + 7, 0xFFFFFFFF);
+            boolean empty = switch (view) {
+                case STREETS -> filterChoices(Filter.STREET).isEmpty();
+                case HOUSES -> filterChoices(Filter.HOUSE).isEmpty();
+                case ENTRANCES -> entranceChoices().isEmpty();
+                default -> unitEntries().isEmpty();
             };
-            if (filterChoices(filter).isEmpty()) {
+            if (empty) {
                 drawClipped(graphics, Component.translatable("gui.cityregions_realestate.empty_address_choices"),
                         left + 12, top + 52, panelWidth - 24);
             }
-        } else if (view == View.PROPERTIES) {
-            drawClipped(graphics, Component.translatable(
-                            "gui.cityregions_realestate.property_results",
-                            displaySelection(Filter.STREET, selectedStreet),
-                            displaySelection(Filter.HOUSE, selectedHouse),
-                            displaySelection(Filter.UNIT, selectedUnit)),
-                    left + 12, top + 29, panelWidth - 24);
-            if (filteredProperties().isEmpty()) {
-                drawClipped(graphics, Component.translatable("gui.cityregions_realestate.empty_properties"),
+        } else if (view == View.ROOMS) {
+            RegionInfo premises = selectedRegion();
+            if (premises != null && roomsOf(premises.id()).isEmpty()) {
+                drawClipped(graphics, Component.translatable("gui.cityregions_realestate.rooms_hint"),
                         left + 12, top + 52, panelWidth - 24);
             }
         } else if (view == View.DELETE_CONFIRMATION) {
@@ -505,14 +638,25 @@ public final class RegionManagementScreen extends Screen {
         if (selected == null) {
             return;
         }
-        long childCount = regions.stream()
-                .filter(region -> region.type().equals(Region.Type.PROPERTY.name()))
-                .filter(region -> region.parentCityId().equals(selected.id()))
-                .count();
+        long childCount = selected.type().equals(Region.Type.CITY.name())
+                ? regions.stream()
+                        .filter(region -> !region.type().equals(Region.Type.CITY.name())
+                                && region.parentCityId().equals(selected.id()))
+                        .count()
+                : descendantCount(selected.id());
         Component warning = selected.type().equals(Region.Type.CITY.name())
                 ? Component.translatable("gui.cityregions_realestate.delete_city_warning", selected.id(), childCount)
-                : Component.translatable("gui.cityregions_realestate.delete_property_warning", propertyLabel(selected));
+                : Component.translatable("gui.cityregions_realestate.delete_region_warning",
+                        propertyLabel(selected), childCount);
         drawClipped(graphics, warning, left + 12, top + 64, panelWidth - 24);
+    }
+
+    private long descendantCount(String id) {
+        return regions.stream()
+                .filter(region -> !region.type().equals(Region.Type.CITY.name())
+                        && region.parentRegionId().equals(id))
+                .mapToLong(region -> 1 + descendantCount(region.id()))
+                .sum();
     }
 
     private void renderDetails(GuiGraphics graphics) {
@@ -533,19 +677,8 @@ public final class RegionManagementScreen extends Screen {
                                 + selected.type().toLowerCase(Locale.ROOT))),
                 left + 12, lineY, textWidth);
         lineY += lineStep;
-        if (selected.type().equals(Region.Type.PROPERTY.name())) {
-            drawClipped(graphics, Component.translatable(
-                            "gui.cityregions_realestate.property_address",
-                            selected.streetName().isBlank()
-                                    ? Component.translatable("gui.cityregions_realestate.legacy_street")
-                                    : Component.literal(selected.streetName()),
-                            selected.houseNumber().isBlank()
-                                    ? Component.translatable("gui.cityregions_realestate.legacy_house")
-                                    : Component.literal(selected.houseNumber()),
-                            selected.unitName().isBlank()
-                                    ? Component.translatable("gui.cityregions_realestate.legacy_unit", selected.id())
-                                    : Component.literal(selected.unitName())),
-                    left + 12, lineY, textWidth);
+        if (!selected.type().equals(Region.Type.CITY.name())) {
+            drawClipped(graphics, Component.literal(propertyLabel(selected)), left + 12, lineY, textWidth);
             lineY += lineStep;
         }
         Component owner = selected.ownerName().isEmpty()
@@ -585,63 +718,12 @@ public final class RegionManagementScreen extends Screen {
                 .toList();
     }
 
-    private List<RegionInfo> properties() {
-        if (selectedCityId.isEmpty()) {
-            return List.of();
-        }
-        return regions.stream()
-                .filter(region -> region.type().equals(Region.Type.PROPERTY.name())
-                        && region.parentCityId().equals(selectedCityId))
-                .sorted((left, right) -> {
-                    int street = NaturalStringComparator.INSTANCE.compare(
-                            sortStreet(left),
-                            sortStreet(right)
-                    );
-                    if (street != 0) {
-                        return street;
-                    }
-                    int house = NaturalStringComparator.INSTANCE.compare(
-                            left.houseNumber(),
-                            right.houseNumber()
-                    );
-                    if (house != 0) {
-                        return house;
-                    }
-                    int unit = NaturalStringComparator.INSTANCE.compare(left.unitName(), right.unitName());
-                    return unit != 0
-                            ? unit
-                            : NaturalStringComparator.INSTANCE.compare(left.id(), right.id());
-                })
-                .toList();
-    }
-
-    private String sortStreet(RegionInfo property) {
-        return property.streetName().isBlank() ? property.id() : property.streetName();
-    }
-
-    private List<RegionInfo> filteredProperties() {
-        return properties().stream()
-                .filter(this::matchesSelectedStreet)
-                .filter(this::matchesSelectedHouse)
-                .filter(region -> selectedUnit.startsWith(LEGACY_UNIT_PREFIX)
-                        ? region.id().equals(selectedUnit.substring(LEGACY_UNIT_PREFIX.length()))
-                        && region.unitName().isBlank()
-                        : region.unitName().equalsIgnoreCase(selectedUnit))
-                .toList();
-    }
-
     private Component displaySelection(Filter filter, String value) {
         if (filter == Filter.STREET && value.equals(LEGACY_STREET)) {
             return Component.translatable("gui.cityregions_realestate.legacy_street");
         }
         if (filter == Filter.HOUSE && value.equals(LEGACY_HOUSE)) {
             return Component.translatable("gui.cityregions_realestate.legacy_house");
-        }
-        if (filter == Filter.UNIT && value.startsWith(LEGACY_UNIT_PREFIX)) {
-            return Component.translatable(
-                    "gui.cityregions_realestate.legacy_unit",
-                    value.substring(LEGACY_UNIT_PREFIX.length())
-            );
         }
         return Component.literal(value);
     }
@@ -650,8 +732,8 @@ public final class RegionManagementScreen extends Screen {
         if (property.streetName().isBlank()) {
             return property.id();
         }
-        return property.streetName() + " " + property.houseNumber() + ", "
-                + property.unitName() + " [" + property.id() + "]";
+        return AddressText.of(property.streetName(), property.houseNumber(), property.entranceNumber(),
+                property.unitName(), property.roomNumber());
     }
 
     private RegionInfo selectedRegion() {
@@ -679,8 +761,9 @@ public final class RegionManagementScreen extends Screen {
         CITIES,
         STREETS,
         HOUSES,
+        ENTRANCES,
         UNITS,
-        PROPERTIES,
+        ROOMS,
         DETAILS,
         DELETE_CONFIRMATION
     }
@@ -688,6 +771,6 @@ public final class RegionManagementScreen extends Screen {
     private enum Filter {
         STREET,
         HOUSE,
-        UNIT
+        ENTRANCE
     }
 }
