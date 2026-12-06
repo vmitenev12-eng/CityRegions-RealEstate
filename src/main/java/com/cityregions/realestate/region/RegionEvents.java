@@ -532,6 +532,8 @@ public final class RegionEvents {
     }
 
     private static void deny(ServerPlayer player) {
+        com.mojang.logging.LogUtils.getLogger().info("Denied {} in {}", player.getGameProfile().getName(),
+                new Throwable().getStackTrace()[1].getMethodName());
         player.displayClientMessage(net.minecraft.network.chat.Component.literal("У вас нет разрешения в этом регионе."), true);
         // The client already spent the item it tried to place; resend the inventory so it comes back.
         player.containerMenu.sendAllDataToRemote();

@@ -33,6 +33,14 @@ public final class LittleTilesRegionBridge {
         ACTIVE_SCOPE.remove();
         try {
             List<ChangedBox> changes = changedBoxes(player, action);
+            boolean watched = PermissionLevels.effectiveLevel(player) < 3;
+            if (watched) {
+                LOGGER.info("LittleTiles action {} by {}: {} checked box(es){}",
+                        action.getClass().getSimpleName(), player.getGameProfile().getName(),
+                        changes == null ? "no" : changes.size(),
+                        changes == null || changes.isEmpty() ? " (not restricted)"
+                                : " first=" + changes.get(0).pos() + " " + changes.get(0).box());
+            }
             if (changes == null || changes.isEmpty()) {
                 return true;
             }
