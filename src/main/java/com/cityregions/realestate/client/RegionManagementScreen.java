@@ -537,7 +537,7 @@ public final class RegionManagementScreen extends Screen {
                 }
         ).bounds(left + 8, y, buttonWidth, 20).build());
         addRenderableWidget(Button.builder(
-                Component.translatable("economy.cityregions_realestate.marketplace"),
+                Component.translatable("gui.cityregions_realestate.hub.title"),
                 button -> RegionNetwork.requestOpenRental("")
         ).bounds(left + 8 + buttonWidth + gap, y, buttonWidth, 20).build());
         addRenderableWidget(Button.builder(

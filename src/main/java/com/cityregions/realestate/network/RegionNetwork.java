@@ -32,7 +32,7 @@ import java.util.UUID;
 import java.util.function.Supplier;
 
 public final class RegionNetwork {
-    private static final String PROTOCOL_VERSION = "14";
+    private static final String PROTOCOL_VERSION = "15";
     private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(CityRegionsMod.MOD_ID, "main"),
             () -> PROTOCOL_VERSION,
@@ -378,13 +378,15 @@ public final class RegionNetwork {
     ) {
         MinecraftServer server = player.serverLevel().getServer();
         RegionData data = RegionData.get(player.serverLevel());
+        boolean operatorView = PermissionLevels.canManageRegions(player.createCommandSourceStack());
         List<RegionInfo> regions = data.regions().stream()
                 .map(region -> RegionInfo.from(
                         region,
                         server,
                         accessScreen && region.id().equals(selectedId),
                         player.getUUID(),
-                        data
+                        data,
+                        operatorView
                 ))
                 .toList();
         CHANNEL.send(
@@ -1411,7 +1413,8 @@ public final class RegionNetwork {
                 MinecraftServer server,
                 boolean includeAccessLists,
                 UUID viewerId,
-                RegionData data
+                RegionData data,
+                boolean operatorView
         ) {
             List<Integer> flagValues = new ArrayList<>(Region.Flag.values().length);
             for (Region.Flag flag : Region.Flag.values()) {
@@ -1440,7 +1443,7 @@ public final class RegionNetwork {
                             .sorted(Comparator.comparing(AccessInfo::playerName))
                             .toList()
                     : List.of();
-            List<AccessInfo> applicants = region.owner().equals(viewerId)
+            List<AccessInfo> applicants = region.owner().equals(viewerId) || operatorView
                     ? region.rentalApplicants().stream()
                             .map(id -> AccessInfo.from(id, server))
                             .sorted(Comparator.comparing(AccessInfo::playerName))

@@ -44,6 +44,8 @@ public final class LittleTilesRegionBridge {
                 }
                 if (containsStructureAt(player, change.pos())
                         || !RegionEvents.mayModifyBoundaryMicroBlock(player, change.pos(), change.box())) {
+                    LOGGER.info("LittleTiles edit denied for {} at {} box {}", player.getGameProfile().getName(),
+                            change.pos(), change.box());
                     player.displayClientMessage(
                             net.minecraft.network.chat.Component.literal("У вас нет разрешения изменить этот мини-блок."),
                             true

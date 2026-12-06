@@ -41,6 +41,7 @@ public final class RentalManagementScreen extends Screen {
     private boolean auctionSelected;
     private int auctionDurationIndex = 0;
     private int propertyPage;
+    private int filterIndex;
     private int applicantPage;
     private EditBox amountInput;
     private EditBox salePriceInput;
@@ -65,6 +66,14 @@ public final class RentalManagementScreen extends Screen {
         this.canManage = canManage;
         this.rentPeriodMillis = rentPeriodMillis;
         selected = regions.stream().filter(region -> region.id().equals(selectedId)).findFirst().orElse(null);
+        if (selected == null) {
+            boolean waiting = regions.stream().anyMatch(region -> region.type().equals("PROPERTY")
+                    && (canManage || region.ownerId().equals(currentPlayerId()))
+                    && !region.rentalApplicants().isEmpty());
+            if (waiting) {
+                listMode = PropertyListMode.INBOX;
+            }
+        }
     }
 
     public static void open(
@@ -233,7 +242,7 @@ public final class RentalManagementScreen extends Screen {
                         button -> RegionNetwork.requestEndRental(selected.id())
                 ).bounds(left + 10, top + 168, panelWidth - 20, 20).build());
             }
-            if (!selected.rentalApplicants().isEmpty()) {
+            if (isOwner() && !selected.rentalApplicants().isEmpty()) {
                 addApplicantControls(left, top, panelWidth);
             }
             return;
@@ -379,11 +388,31 @@ public final class RentalManagementScreen extends Screen {
                         button -> {
                             listMode = mode;
                             propertyPage = 0;
+                            filterIndex = 0;
                             rebuildWidgets();
                         }
                 ).bounds(left + 10 + index * (tabWidth + 4), top + 50, tabWidth, 20).build();
                 tab.active = mode != listMode;
                 addRenderableWidget(tab);
+            }
+
+            String[] filters = filterKeys();
+            if (filters.length > 0) {
+                filterIndex = Math.min(filterIndex, filters.length - 1);
+                int filterWidth = (panelWidth - 20 - (filters.length - 1) * 3) / filters.length;
+                for (int index = 0; index < filters.length; index++) {
+                    int chosen = index;
+                    Button filter = Button.builder(
+                            Component.translatable(filters[index]),
+                            button -> {
+                                filterIndex = chosen;
+                                propertyPage = 0;
+                                rebuildWidgets();
+                            }
+                    ).bounds(left + 10 + index * (filterWidth + 3), top + 72, filterWidth, 18).build();
+                    filter.active = index != filterIndex;
+                    addRenderableWidget(filter);
+                }
             }
 
             List<RegionInfo> properties = propertyEntries();
@@ -397,7 +426,7 @@ public final class RentalManagementScreen extends Screen {
                 }
                 RegionInfo property = properties.get(index);
                 addRenderableWidget(Button.builder(
-                        Component.literal(propertyLabel(property)),
+                        Component.literal(font.plainSubstrByWidth(propertyLabel(property), panelWidth - 30)),
                         button -> Minecraft.getInstance().setScreen(new RentalManagementScreen(
                                 regions,
                                 property.id(),
@@ -449,21 +478,83 @@ public final class RentalManagementScreen extends Screen {
                 && !region.ownerId().equals(currentPlayerId());
     }
 
+    private String[] filterKeys() {
+        return switch (listMode) {
+            case MARKET -> new String[]{
+                    "gui.cityregions_realestate.filter.all",
+                    "gui.cityregions_realestate.filter.sale",
+                    "gui.cityregions_realestate.filter.rent",
+                    "gui.cityregions_realestate.filter.auction"
+            };
+            case INBOX -> new String[]{
+                    "gui.cityregions_realestate.filter.all",
+                    "gui.cityregions_realestate.filter.applications",
+                    "gui.cityregions_realestate.filter.auction",
+                    "gui.cityregions_realestate.filter.lots"
+            };
+            default -> new String[0];
+        };
+    }
+
+    private boolean hasMarketRent(RegionInfo region) {
+        return region.marketplaceRentListed()
+                && region.marketplaceRentExpiresAt() > System.currentTimeMillis()
+                && isAvailableForRent(region);
+    }
+
+    private boolean hasLot(RegionInfo region) {
+        return region.localSaleListed() || region.marketSaleListed()
+                || region.directRentListed() || region.marketplaceRentListed();
+    }
+
     private boolean isVisibleInMarket(RegionInfo region) {
         boolean mine = region.ownerId().equals(currentPlayerId());
         return switch (listMode) {
             case OWNED -> mine;
             case RENTED -> region.tenantId().equals(currentPlayerId());
             // The exchange shows marketplace offers and auctions; direct deals are made at the sign.
-            case MARKET -> !mine && (region.marketplaceRentListed()
-                    && region.marketplaceRentExpiresAt() > System.currentTimeMillis()
-                    && isAvailableForRent(region)
-                    || region.marketSaleListed() || region.auctionListed());
+            case MARKET -> !mine && switch (filterIndex) {
+                case 1 -> region.marketSaleListed();
+                case 2 -> hasMarketRent(region);
+                case 3 -> region.auctionListed();
+                default -> hasMarketRent(region) || region.marketSaleListed() || region.auctionListed();
+            };
+            // Owners see their own properties that need attention; the operator sees every property.
+            case INBOX -> (canManage || mine) && switch (filterIndex) {
+                case 1 -> !region.rentalApplicants().isEmpty();
+                case 2 -> region.auctionListed();
+                case 3 -> hasLot(region);
+                default -> !region.rentalApplicants().isEmpty() || region.auctionListed() || hasLot(region);
+            };
         };
+    }
+
+    private String inboxNote(RegionInfo region) {
+        java.util.List<String> parts = new java.util.ArrayList<>();
+        if (!region.rentalApplicants().isEmpty()) {
+            parts.add(Component.translatable("gui.cityregions_realestate.inbox.applications",
+                    region.rentalApplicants().size()).getString());
+        }
+        if (region.auctionListed()) {
+            parts.add(Component.translatable(region.auctionBidderName().isEmpty()
+                            ? "gui.cityregions_realestate.inbox.auction_no_bids"
+                            : "gui.cityregions_realestate.inbox.auction_bid",
+                    region.auctionBidderName()).getString());
+        }
+        if (region.localSaleListed() || region.marketSaleListed()) {
+            parts.add(Component.translatable("gui.cityregions_realestate.inbox.sale").getString());
+        }
+        if (region.directRentListed() || region.marketplaceRentListed()) {
+            parts.add(Component.translatable("gui.cityregions_realestate.inbox.rent").getString());
+        }
+        return String.join(", ", parts);
     }
 
     private String propertyLabel(RegionInfo property) {
         String address = address(property);
+        if (listMode == PropertyListMode.INBOX) {
+            return address + " — " + inboxNote(property);
+        }
         if (property.localSaleListed() || property.marketSaleListed()) {
             return address + " — " + property.directSalePriceCents() / 100.0;
         }
@@ -679,8 +770,6 @@ public final class RentalManagementScreen extends Screen {
         graphics.renderOutline(left, top, panelWidth, 270, 0xFF65758B);
         graphics.drawCenteredString(font, title, width / 2, top + 8, 0xFFFFFFFF);
         if (selected == null) {
-            Component heading = Component.translatable(listMode.translationKey());
-            graphics.drawCenteredString(font, heading, width / 2, top + 78, 0xFFD0D8E2);
             if (propertyEntries().isEmpty()) {
                 graphics.drawCenteredString(
                         font,
@@ -893,7 +982,8 @@ public final class RentalManagementScreen extends Screen {
     private enum PropertyListMode {
         MARKET("gui.cityregions_realestate.hub.market"),
         OWNED("gui.cityregions_realestate.hub.owned"),
-        RENTED("gui.cityregions_realestate.hub.rented");
+        RENTED("gui.cityregions_realestate.hub.rented"),
+        INBOX("gui.cityregions_realestate.hub.inbox");
 
         private final String translationKey;
 

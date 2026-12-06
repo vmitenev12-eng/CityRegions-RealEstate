@@ -219,6 +219,13 @@ public final class RegionEvents {
             deny(player);
             return;
         }
+        net.minecraft.resources.ResourceLocation heldKey =
+                net.minecraftforge.registries.ForgeRegistries.ITEMS.getKey(heldItem.getItem());
+        if (heldKey != null && heldKey.getNamespace().equals("littletiles")) {
+            // LittleTiles placement and edits arrive as their own actions and are judged
+            // box by box in LittleTilesRegionBridge, so the vanilla right-click must not veto them.
+            return;
+        }
         if (heldItem.getItem() instanceof net.minecraft.world.item.BlockItem
                 && !allowed(player, placement, Region.Flag.BUILD)
                 && !LittleTilesRegionBridge.mayBypassBuild(player, placement)) {
