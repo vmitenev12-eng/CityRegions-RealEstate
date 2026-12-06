@@ -579,6 +579,8 @@ public final class Region {
         members.clear();
         blacklist.clear();
         rentalApplicants.clear();
+        // The previous owner's protection flags must not lock the new owner out of their own home.
+        flags.clear();
         clearSaleListing();
         tenantBuildAllowed = false;
         keepRenovation = false;

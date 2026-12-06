@@ -1,5 +1,6 @@
 package com.cityregions.realestate.region;
 
+import com.cityregions.realestate.permission.PermissionLevels;
 import com.mojang.logging.LogUtils;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerPlayer;
@@ -44,8 +45,8 @@ public final class LittleTilesRegionBridge {
                 }
                 if (containsStructureAt(player, change.pos())
                         || !RegionEvents.mayModifyBoundaryMicroBlock(player, change.pos(), change.box())) {
-                    LOGGER.info("LittleTiles edit denied for {} at {} box {}", player.getGameProfile().getName(),
-                            change.pos(), change.box());
+                    logDenial(player, change);
+                    resync(player, action, changes);
                     player.displayClientMessage(
                             net.minecraft.network.chat.Component.literal("У вас нет разрешения изменить этот мини-блок."),
                             true
@@ -143,18 +144,18 @@ public final class LittleTilesRegionBridge {
         Object hitStart = fieldValue(action, "pos");
         Object hitEnd = fieldValue(action, "look");
         if (!(hitStart instanceof Vec3 start) || !(hitEnd instanceof Vec3 end)) {
-            return List.of();
+            return List.of(wholeBlock(pos));
         }
 
         Object blockEntity = player.level().getBlockEntity(pos);
         if (blockEntity == null || !blockEntity.getClass().getName().equals(
                 "team.creative.littletiles.common.block.entity.BETiles")) {
-            return List.of();
+            return List.of(wholeBlock(pos));
         }
 
         Object context = invoke(blockEntity, "getFocusedTile", start, end);
         if (context == null || Boolean.FALSE.equals(invoke(context, "isComplete"))) {
-            return List.of();
+            return List.of(wholeBlock(pos));
         }
         Object submittedBox = fieldValue(context, "box");
         int gridCount = numberField(invoke(blockEntity, "getGrid"), "count");
@@ -167,7 +168,7 @@ public final class LittleTilesRegionBridge {
         );
         Object reachValue = invokeStatic(playerUtils, "getReach", player);
         if (!(reachValue instanceof Number reachNumber)) {
-            return List.of();
+            return List.of(wholeBlock(pos));
         }
         double reach = reachNumber.doubleValue();
         Object serverContext = invoke(
@@ -179,11 +180,11 @@ public final class LittleTilesRegionBridge {
         if (serverContext == null || Boolean.FALSE.equals(invoke(serverContext, "isComplete"))
                 || !changedBox(pos, submittedBox, gridCount).box()
                 .equals(changedBox(pos, fieldValue(serverContext, "box"), gridCount).box())) {
-            return List.of();
+            return List.of(wholeBlock(pos));
         }
         Object parent = fieldValue(context, "parent");
         if (Boolean.TRUE.equals(invoke(parent, "isStructure"))) {
-            return List.of();
+            return List.of(wholeBlock(pos));
         }
         return List.of(changedBox(pos, submittedBox, gridCount));
     }
@@ -214,13 +215,21 @@ public final class LittleTilesRegionBridge {
     private static List<ChangedBox> placePreview(Object action) throws ReflectiveOperationException {
         Object preview = fieldValue(action, "preview");
         Object group = fieldValue(preview, "previews");
-        Object mode = fieldValue(preview, "mode");
-        if (preview == null || group == null || mode == null
-                || !"normal".equals(invoke(mode, "getId"))
-                || Boolean.TRUE.equals(invoke(group, "hasStructureIncludeChildren"))
-                || Boolean.TRUE.equals(invoke(group, "hasChildren"))
-                || number(invoke(group, "totalBoxes")) != 1) {
+        if (preview == null || group == null) {
             return List.of();
+        }
+        if (Boolean.TRUE.equals(invoke(group, "hasStructureIncludeChildren"))
+                || Boolean.TRUE.equals(invoke(group, "hasChildren"))) {
+            // Structures and grouped previews never get micro-access: every block they touch needs full build rights.
+            List<ChangedBox> whole = new ArrayList<>();
+            if (invoke(preview, "getPositions") instanceof Iterable<?> touched) {
+                for (Object value : touched) {
+                    if (value instanceof BlockPos pos) {
+                        whole.add(wholeBlock(pos));
+                    }
+                }
+            }
+            return whole;
         }
 
         Object position = fieldValue(preview, "position");
@@ -259,6 +268,47 @@ public final class LittleTilesRegionBridge {
             }
         }
         return changes;
+    }
+
+    private static ChangedBox wholeBlock(BlockPos pos) {
+        return new ChangedBox(pos.immutable(), new MicroBox(0, 0, 0, 16, 16, 16, 16));
+    }
+
+    private static void logDenial(ServerPlayer player, ChangedBox change) {
+        try {
+            RegionData data = RegionData.get(player.serverLevel());
+            String dimension = player.level().dimension().location().toString();
+            Region property = data.effectivePropertyAt(change.pos(), dimension);
+            LOGGER.info("LittleTiles edit denied for {} (level {}) at {} box {}; property={} owner={} tenant={} buildFlag={}",
+                    player.getGameProfile().getName(), PermissionLevels.effectiveLevel(player), change.pos(), change.box(),
+                    property == null ? "-" : property.id(),
+                    property == null ? "-" : property.owner(),
+                    property == null ? "-" : property.tenant(),
+                    property == null ? "-" : property.flag(Region.Flag.BUILD));
+        } catch (RuntimeException exception) {
+            LOGGER.info("LittleTiles edit denied for {} at {}", player.getGameProfile().getName(), change.pos());
+        }
+    }
+
+    /**
+     * A refused action leaves the client showing what it expected to happen. Ask LittleTiles to resend
+     * the real state of every touched block and resend the inventory so no items stay "spent".
+     */
+    private static void resync(ServerPlayer player, Object action, List<ChangedBox> changes) {
+        try {
+            Class<?> actionClass = Class.forName(
+                    "team.creative.littletiles.common.action.LittleAction", false, action.getClass().getClassLoader());
+            Set<BlockPos> done = new HashSet<>();
+            for (ChangedBox change : changes) {
+                if (done.add(change.pos())) {
+                    invokeStatic(actionClass, "sendBlockResetToClient", player.level(), player, change.pos());
+                }
+            }
+        } catch (ReflectiveOperationException | RuntimeException exception) {
+            LOGGER.warn("Could not resend LittleTiles blocks after a refused action.", exception);
+        }
+        player.containerMenu.sendAllDataToRemote();
+        player.inventoryMenu.sendAllDataToRemote();
     }
 
     private static ChangedBox changedBox(BlockPos pos, Object box, int gridCount) throws ReflectiveOperationException {

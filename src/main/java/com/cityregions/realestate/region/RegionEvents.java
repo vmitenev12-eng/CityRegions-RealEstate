@@ -533,6 +533,9 @@ public final class RegionEvents {
 
     private static void deny(ServerPlayer player) {
         player.displayClientMessage(net.minecraft.network.chat.Component.literal("У вас нет разрешения в этом регионе."), true);
+        // The client already spent the item it tried to place; resend the inventory so it comes back.
+        player.containerMenu.sendAllDataToRemote();
+        player.inventoryMenu.sendAllDataToRemote();
     }
 
     private static void showSelection(ServerPlayer player, Cuboid box) {

@@ -676,4 +676,24 @@ class RegionDataTest {
         assertEquals(0.0, property.distanceSqTo(2.5, 65, 2.5));
         assertEquals(100.0, property.distanceSqTo(15, 65, 2.5));
     }
+
+    @Test
+    void saleTransferClearsPreviousOwnersProtectionFlags() {
+        UUID seller = UUID.randomUUID();
+        UUID buyer = UUID.randomUUID();
+        Region property = new Region(
+                "flag-property",
+                Region.Type.PROPERTY,
+                "minecraft:overworld",
+                "city",
+                seller,
+                new Cuboid(1, 60, 1, 4, 70, 4)
+        );
+        property.setFlag(Region.Flag.BUILD, false);
+
+        property.transferOwnershipFromSale(buyer);
+
+        assertEquals(buyer, property.owner());
+        assertNull(property.flag(Region.Flag.BUILD));
+    }
 }
