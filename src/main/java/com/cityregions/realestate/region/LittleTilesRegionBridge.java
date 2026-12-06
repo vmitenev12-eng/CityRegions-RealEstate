@@ -96,7 +96,9 @@ public final class LittleTilesRegionBridge {
         }
         for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
             if (frame.getClassName().equals("team.creative.littletiles.server.level.handler.LittleActionHandlerServer")
-                    && frame.getMethodName().equals("execute")) {
+                    && frame.getMethodName().equals("execute")
+                    || frame.getClassName().equals("team.creative.littletiles.common.action.LittleAction")
+                    && frame.getMethodName().equals("executeServer")) {
                 return true;
             }
         }

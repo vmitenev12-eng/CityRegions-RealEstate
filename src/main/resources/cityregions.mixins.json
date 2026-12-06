@@ -6,6 +6,7 @@
   "refmap": "cityregions.refmap.json",
   "mixins": [
     "LittleTilesActionHandlerMixin",
+    "LittleActionServerMixin",
     "RentalBlockChangeMixin",
     "CompoundContainerAccessor",
     "RentalContainerMenuMixin"
