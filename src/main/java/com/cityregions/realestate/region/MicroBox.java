@@ -17,8 +17,8 @@ public record MicroBox(int minX, int minY, int minZ, int maxX, int maxY, int max
     }
 
     /**
-     * A one-sixteenth-thick layer lying against a block face: the box is exactly one sixteenth of a
-     * block thick along at least one axis and flush with the block boundary on that axis. It may be
+     * A layer lying against a block face: the box is at most one sixteenth of a block thick along at
+     * least one axis (so a finer 1/32 grid plate qualifies too) and flush with the block boundary on that axis. It may be
      * any size along the other axes, so wall plates qualify, not only single cubes.
      */
     public boolean isBoundaryLayer() {
@@ -35,7 +35,7 @@ public record MicroBox(int minX, int minY, int minZ, int maxX, int maxY, int max
         }
 
         List<Direction> faces = new ArrayList<>(3);
-        if (maxX - minX == side) {
+        if (maxX - minX <= side) {
             if (minX == 0) {
                 faces.add(Direction.WEST);
             }
@@ -43,7 +43,7 @@ public record MicroBox(int minX, int minY, int minZ, int maxX, int maxY, int max
                 faces.add(Direction.EAST);
             }
         }
-        if (maxY - minY == side) {
+        if (maxY - minY <= side) {
             if (minY == 0) {
                 faces.add(Direction.DOWN);
             }
@@ -51,7 +51,7 @@ public record MicroBox(int minX, int minY, int minZ, int maxX, int maxY, int max
                 faces.add(Direction.UP);
             }
         }
-        if (maxZ - minZ == side) {
+        if (maxZ - minZ <= side) {
             if (minZ == 0) {
                 faces.add(Direction.NORTH);
             }

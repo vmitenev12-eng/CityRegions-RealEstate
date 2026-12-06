@@ -206,13 +206,17 @@ public final class LittleTilesRegionBridge {
         }
         int gridCount = numberField(boxes, "grid", "count");
         Object blockWise = invoke(boxes, "generateBlockWise");
-        if (!(blockWise instanceof Map<?, ?> positions)) {
+        Object entries = blockWise instanceof Map<?, ?> map ? map.entrySet() : invoke(blockWise, "entrySet");
+        if (!(entries instanceof Iterable<?> positions)) {
+            LOGGER.warn("Unexpected LittleTiles block map {}; the action is not restricted.", blockWise);
             return List.of();
         }
 
         List<ChangedBox> changes = new ArrayList<>();
-        for (Map.Entry<?, ?> entry : positions.entrySet()) {
-            if (!(entry.getKey() instanceof BlockPos pos) || !(entry.getValue() instanceof Iterable<?> blockBoxes)) {
+        for (Object value : positions) {
+            if (!(value instanceof Map.Entry<?, ?> entry)
+                    || !(entry.getKey() instanceof BlockPos pos)
+                    || !(entry.getValue() instanceof Iterable<?> blockBoxes)) {
                 return List.of();
             }
             for (Object box : blockBoxes) {
@@ -289,12 +293,19 @@ public final class LittleTilesRegionBridge {
             RegionData data = RegionData.get(player.serverLevel());
             String dimension = player.level().dimension().location().toString();
             Region property = data.effectivePropertyAt(change.pos(), dimension);
-            LOGGER.info("LittleTiles edit denied for {} (level {}) at {} box {}; property={} owner={} tenant={} buildFlag={}",
+            StringBuilder neighbours = new StringBuilder();
+            for (net.minecraft.core.Direction side : change.box().boundaryFaces()) {
+                Region next = data.effectivePropertyAt(change.pos().relative(side), dimension);
+                neighbours.append(' ').append(side).append("->")
+                        .append(next == null ? "-" : next.id() + "/owner=" + next.owner() + "/tenant=" + next.tenant());
+            }
+            LOGGER.info("LittleTiles edit denied for {} (level {}) at {} box {}; property={} owner={} tenant={} buildFlag={} boundary:{}",
                     player.getGameProfile().getName(), PermissionLevels.effectiveLevel(player), change.pos(), change.box(),
                     property == null ? "-" : property.id(),
                     property == null ? "-" : property.owner(),
                     property == null ? "-" : property.tenant(),
-                    property == null ? "-" : property.flag(Region.Flag.BUILD));
+                    property == null ? "-" : property.flag(Region.Flag.BUILD),
+                    neighbours.length() == 0 ? " none (not a thin boundary layer)" : neighbours);
         } catch (RuntimeException exception) {
             LOGGER.info("LittleTiles edit denied for {} at {}", player.getGameProfile().getName(), change.pos());
         }
