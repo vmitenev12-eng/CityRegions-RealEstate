@@ -42,8 +42,7 @@ public final class LittleTilesRegionBridge {
                 if (RegionEvents.allowed(player, change.pos(), Region.Flag.BUILD)) {
                     continue;
                 }
-                if (changes.size() != 1
-                        || containsStructureAt(player, change.pos())
+                if (containsStructureAt(player, change.pos())
                         || !RegionEvents.mayModifyBoundaryMicroBlock(player, change.pos(), change.box())) {
                     player.displayClientMessage(
                             net.minecraft.network.chat.Component.literal("У вас нет разрешения изменить этот мини-блок."),

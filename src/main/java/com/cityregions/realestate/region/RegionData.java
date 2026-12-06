@@ -487,6 +487,15 @@ public final class RegionData extends SavedData {
                 && amountCents > 0 && cityTreasuryBalanceCents(cityId) >= amountCents;
     }
 
+    /** Withdrawal whose permission was already checked by the caller (city owner or manager). */
+    public boolean withdrawCityTreasuryAsOwner(String cityId, long amountCents) {
+        Region city = regions.get(cityId);
+        if (city == null) {
+            return false;
+        }
+        return withdrawCityTreasury(cityId, city.owner(), amountCents);
+    }
+
     public boolean withdrawCityTreasury(String cityId, UUID owner, long amountCents) {
         if (!canWithdrawCityTreasury(cityId, owner, amountCents)) {
             return false;
@@ -505,8 +514,9 @@ public final class RegionData extends SavedData {
         Region property = regions.get(propertyId);
         if (property == null || property.type() != Region.Type.PROPERTY
                 || property.rentPriceCents() <= 0 || property.rollingBack()
-                || !property.marketplaceRentListed()
-                || System.currentTimeMillis() >= property.marketplaceRentExpiresAt()
+                || !(property.directRentAvailable()
+                || property.marketplaceRentListed()
+                && System.currentTimeMillis() < property.marketplaceRentExpiresAt())
                 || property.tenant() != null || property.owner().equals(player)
                 || !isFreeForDeal(property)) {
             return false;
@@ -554,6 +564,9 @@ public final class RegionData extends SavedData {
             return false;
         }
         property.beginRentalRollback();
+        if (property.keepRenovation()) {
+            property.discardRentalSnapshots();
+        }
         activeRentalRegions.remove(property);
         anyActiveRentals = !activeRentalRegions.isEmpty();
         if (property.rentalSnapshotCount() == 0) {

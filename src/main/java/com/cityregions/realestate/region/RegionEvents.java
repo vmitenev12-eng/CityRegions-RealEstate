@@ -27,6 +27,8 @@ import net.minecraftforge.event.level.ExplosionEvent;
 import net.minecraftforge.event.level.PistonEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.common.util.BlockSnapshot;
+import net.minecraftforge.registries.ForgeRegistries;
+import net.minecraft.tags.DamageTypeTags;
 
 import java.util.HashMap;
 import java.util.List;
@@ -217,7 +219,17 @@ public final class RegionEvents {
             deny(player);
             return;
         }
-        Region.Flag flag = event.getLevel().getBlockEntity(event.getPos()) instanceof Container
+        if (heldItem.getItem() instanceof net.minecraft.world.item.BlockItem
+                && !allowed(player, placement, Region.Flag.BUILD)
+                && !LittleTilesRegionBridge.mayBypassBuild(player, placement)) {
+            // Stop the placement itself so the item is not consumed or shown as a ghost block;
+            // using the clicked block (door, button, ...) is still judged by its own flag below.
+            event.setUseItem(net.minecraftforge.eventbus.api.Event.Result.DENY);
+            deny(player);
+        }
+        Region.Flag flag = isPublicTerminal(event.getLevel().getBlockState(event.getPos()))
+                ? Region.Flag.INTERACT
+                : event.getLevel().getBlockEntity(event.getPos()) instanceof Container
                 ? Region.Flag.CONTAINERS
                 : event.getLevel().getBlockState(event.getPos()).is(BlockTags.BEDS)
                 ? Region.Flag.USE_BEDS
@@ -245,6 +257,19 @@ public final class RegionEvents {
 
     @SubscribeEvent
     public void onAttack(LivingAttackEvent event) {
+        if (isPtm2Npc(event.getEntity())
+                && event.getEntity().level() instanceof net.minecraft.server.level.ServerLevel npcLevel
+                && !event.getSource().is(DamageTypeTags.BYPASSES_INVULNERABILITY)) {
+            if (event.getSource().getEntity() instanceof ServerPlayer attacker) {
+                if (!allowed(attacker, event.getEntity().blockPosition(), Region.Flag.HARM_PASSIVE)) {
+                    event.setCanceled(true);
+                    deny(attacker);
+                }
+            } else if (npcProtectedAt(RegionData.get(npcLevel), event.getEntity())) {
+                event.setCanceled(true);
+            }
+            return;
+        }
         if (!(event.getSource().getEntity() instanceof ServerPlayer player)) {
             return;
         }
@@ -288,6 +313,39 @@ public final class RegionEvents {
         for (net.minecraft.server.level.ServerLevel level : server.getAllLevels()) {
             data.processRentalRollbacks(level);
         }
+    }
+
+    /** Terminals of these mods (ATMs, ticket machines, ...) are used like buttons, not like private chests. */
+    private static final java.util.Set<String> PUBLIC_TERMINAL_NAMESPACES = java.util.Set.of("ptm2");
+
+    private static boolean isPublicTerminal(net.minecraft.world.level.block.state.BlockState state) {
+        net.minecraft.resources.ResourceLocation key = ForgeRegistries.BLOCKS.getKey(state.getBlock());
+        return key != null && PUBLIC_TERMINAL_NAMESPACES.contains(key.getNamespace());
+    }
+
+    private static boolean isPtm2Npc(net.minecraft.world.entity.Entity entity) {
+        if (entity instanceof Player) {
+            return false;
+        }
+        net.minecraft.resources.ResourceLocation key = ForgeRegistries.ENTITY_TYPES.getKey(entity.getType());
+        return key != null && PUBLIC_TERMINAL_NAMESPACES.contains(key.getNamespace())
+                && entity instanceof net.minecraft.world.entity.LivingEntity;
+    }
+
+    /** City NPCs are protected from every source except void and /kill unless the territory allows harm. */
+    private static boolean npcProtectedAt(RegionData data, net.minecraft.world.entity.Entity entity) {
+        String dimension = entity.level().dimension().location().toString();
+        BlockPos pos = entity.blockPosition();
+        Region city = data.findAt(pos, dimension, Region.Type.CITY);
+        if (city == null) {
+            return false;
+        }
+        Region property = data.effectivePropertyAt(pos, dimension);
+        Boolean flag = property != null ? property.flag(Region.Flag.HARM_PASSIVE) : null;
+        if (flag == null) {
+            flag = city.flag(Region.Flag.HARM_PASSIVE);
+        }
+        return !Boolean.TRUE.equals(flag);
     }
 
     private static boolean isTradeSign(net.minecraft.world.level.block.entity.SignBlockEntity sign) {
@@ -366,7 +424,11 @@ public final class RegionEvents {
                     pos,
                     player.level().dimension().location().toString()
             );
-            return rental != null && rental.tenantBuildAllowed();
+            if (rental != null) {
+                // Inside leased premises the owner's tenant-build switch decides.
+                return rental.tenantBuildAllowed();
+            }
+            // Outside the lease the usual rules apply (own flat, city territory, ...).
         }
 
         if (property != null && owns(property, player.getUUID())) {
@@ -393,7 +455,7 @@ public final class RegionEvents {
 
     public static boolean mayModifyBoundaryMicroBlock(ServerPlayer player, BlockPos targetPos, MicroBox box) {
         int level = PermissionLevels.effectiveLevel(player);
-        if (level < 2 || level >= 3 || !box.isSingleSixteenthCube()) {
+        if (level < 2 || level >= 3 || !box.isBoundaryLayer()) {
             return false;
         }
 
@@ -411,7 +473,8 @@ public final class RegionEvents {
         for (net.minecraft.core.Direction side : box.boundaryFaces()) {
             Region property = data.effectivePropertyAt(targetPos.relative(side), dimension);
             if (property == null || property.isBlacklisted(player.getUUID())
-                    || !(property.owner().equals(player.getUUID()) || property.isMember(player.getUUID()))) {
+                    || !(property.owner().equals(player.getUUID()) || property.isMember(player.getUUID())
+                    || player.getUUID().equals(property.tenant()) && property.tenantBuildAllowed())) {
                 continue;
             }
 
