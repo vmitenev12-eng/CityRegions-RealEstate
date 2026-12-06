@@ -16,6 +16,10 @@ public final class PropertyTradeService {
     private static final long MAX_MARKET_LISTING_MILLIS = 14L * 24 * 60 * 60 * 1_000;
     private static final long LISTING_FEE_BASIS_POINTS = 50;
     private static final long AUCTION_FEE_BASIS_POINTS = 100;
+    /** Non-refundable participation fee charged with every auction bid, paid into the city treasury. */
+    public static final long AUCTION_BID_FEE_CENTS = 50_000;
+    /** Direct offers (sign only) are visible and usable within this distance of the premises. */
+    public static final double DIRECT_DEAL_RADIUS_SQ = 10.0 * 10.0;
 
     private PropertyTradeService() {
     }
@@ -52,7 +56,6 @@ public final class PropertyTradeService {
         if (property == null || property.type() != Region.Type.PROPERTY
                 || !property.owner().equals(seller.getUUID())
                 || property.tenant() != null || property.rollingBack()
-                || property.saleMode() != Region.SaleMode.NONE
                 || !data.isFreeForDeal(property)
                 || (!local && !marketplace && !auction)
                 || priceCents <= 0 || priceCents > 1_000_000_000_000L) {
@@ -66,8 +69,11 @@ public final class PropertyTradeService {
             seller.sendSystemMessage(Component.translatable("economy.cityregions_realestate.direct_requires_sign"));
             return false;
         }
+        // Direct and marketplace offers share one price; an offer added later keeps the price already set.
+        long dealPrice = !auction && property.directSalePriceCents() > 0
+                ? property.directSalePriceCents() : priceCents;
         long fee = city.owner().equals(seller.getUUID()) ? 0
-                : (marketplace ? percentage(priceCents, LISTING_FEE_BASIS_POINTS) : 0)
+                : (marketplace ? percentage(dealPrice, LISTING_FEE_BASIS_POINTS) : 0)
                 + (auction ? percentage(priceCents, AUCTION_FEE_BASIS_POINTS) : 0);
         if (!data.canCreditCityTreasury(city.id(), fee)
                 || !hasBalanceForFee(seller, fee)
@@ -83,18 +89,31 @@ public final class PropertyTradeService {
         }
         if (fee > 0) {
             if (!EconomyService.applyDeltas(seller.serverLevel(), Map.of(seller.getUUID(), -fee))) {
-                property.clearSaleListing();
+                undoListing(property, local, marketplace, auction);
                 return false;
             }
             if (!data.creditCityTreasury(city.id(), fee)) {
                 refund(seller.serverLevel(), seller.getUUID(), fee);
-                property.clearSaleListing();
+                undoListing(property, local, marketplace, auction);
                 return false;
             }
         }
         data.setDirty();
         TradeSignItem.refreshRegion(seller.serverLevel(), data, property);
         return true;
+    }
+
+    private static void undoListing(Region property, boolean local, boolean marketplace, boolean auction) {
+        if (auction) {
+            property.clearSaleListing();
+            return;
+        }
+        if (local) {
+            property.disableLocalSale();
+        }
+        if (marketplace) {
+            property.disableMarketSale();
+        }
     }
 
     public static boolean setMarketplaceRentListing(ServerPlayer seller, String propertyId, boolean listed) {
@@ -154,6 +173,11 @@ public final class PropertyTradeService {
                 || property.rollingBack()) {
             return false;
         }
+        if (!property.marketSaleListed()
+                && property.distanceSqTo(buyer.getX(), buyer.getY(), buyer.getZ()) > DIRECT_DEAL_RADIUS_SQ) {
+            buyer.sendSystemMessage(Component.translatable("economy.cityregions_realestate.direct_too_far"));
+            return false;
+        }
         return completeSale(
                 buyer.serverLevel(),
                 data,
@@ -175,13 +199,27 @@ public final class PropertyTradeService {
             return false;
         }
         UUID previousBidder = property.auctionBidder();
+        if (bidder.getUUID().equals(previousBidder)) {
+            bidder.sendSystemMessage(Component.translatable("economy.cityregions_realestate.already_leading"));
+            return false;
+        }
         long previousBid = previousBidder == null ? 0 : property.auctionPriceCents();
         if (previousBidder == null && bidCents < property.auctionPriceCents()
                 || previousBidder != null && bidCents <= previousBid) {
             return false;
         }
+        Region city = cityFor(data, property);
+        if (city == null) {
+            return false;
+        }
+        long fee = city.owner().equals(bidder.getUUID()) ? 0 : AUCTION_BID_FEE_CENTS;
+        if (!data.canCreditCityTreasury(city.id(), fee)) {
+            return false;
+        }
+        // The whole bid is held (taken from the account) until it is outbid or the deal completes;
+        // the participation fee is not returned.
         Map<UUID, Long> changes = new HashMap<>();
-        changes.put(bidder.getUUID(), -bidCents);
+        changes.put(bidder.getUUID(), -Math.addExact(bidCents, fee));
         if (previousBidder != null) {
             changes.merge(previousBidder, previousBid, Math::addExact);
         }
@@ -191,6 +229,10 @@ public final class PropertyTradeService {
         if (!property.placeAuctionBid(bidder.getUUID(), bidCents, System.currentTimeMillis())) {
             reverse(bidder.serverLevel(), changes);
             return false;
+        }
+        if (fee > 0 && !data.creditCityTreasury(city.id(), fee)) {
+            reverse(bidder.serverLevel(), changes);
+            throw new IllegalStateException("Could not credit an auction fee after a validated bid");
         }
         data.setDirty();
         TradeSignItem.refreshRegion(bidder.serverLevel(), data, property);
@@ -203,19 +245,30 @@ public final class PropertyTradeService {
         return true;
     }
 
-    public static boolean cancelListing(ServerPlayer owner, String propertyId) {
+    /** channel: 0 = every listing, 1 = direct (sign), 2 = marketplace, 3 = auction. */
+    public static boolean cancelListing(ServerPlayer owner, String propertyId, int channel) {
         RegionData data = RegionData.get(owner.serverLevel());
         Region property = data.region(propertyId);
         if (property == null || !property.owner().equals(owner.getUUID())
-                || property.saleMode() == Region.SaleMode.NONE) {
+                || property.saleMode() == Region.SaleMode.NONE || channel < 0 || channel > 3) {
             return false;
         }
-        UUID bidder = property.auctionBidder();
-        long bid = bidder == null ? 0 : property.salePriceCents();
-        if (bid > 0 && !EconomyService.applyDeltas(owner.serverLevel(), Map.of(bidder, bid))) {
+        if (property.auctionListed() && (channel == 0 || channel == 3)) {
+            if (property.auctionBidder() != null) {
+                // Bidders have paid fees and reserved money: a lot with bids runs to the end.
+                owner.sendSystemMessage(Component.translatable("economy.cityregions_realestate.auction_has_bids"));
+                return false;
+            }
+            property.clearSaleListing();
+        } else if (channel == 0) {
+            property.clearSaleListing();
+        } else if (channel == 1 && property.localSaleListed()) {
+            property.disableLocalSale();
+        } else if (channel == 2 && property.marketSaleListed()) {
+            property.disableMarketSale();
+        } else {
             return false;
         }
-        property.clearSaleListing();
         data.setDirty();
         TradeSignItem.refreshRegion(owner.serverLevel(), data, property);
         return true;
@@ -257,11 +310,13 @@ public final class PropertyTradeService {
                 }
                 continue;
             } else if (property.auctionListed() && now >= property.auctionExpiresAt()) {
+                // Nobody bid: the lot is taken down and the fees stay with the city.
                 property.expireAuctionListing();
                 changed = true;
             }
             if (changed) {
                 data.setDirty();
+                TradeSignItem.refreshRegion(level, data, property);
             }
         }
     }

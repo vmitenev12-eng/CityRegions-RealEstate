@@ -34,6 +34,7 @@ public final class RentalManagementScreen extends Screen {
     private final RegionInfo selected;
     private final long rentPeriodMillis;
     private PropertyListMode listMode = PropertyListMode.OWNED;
+    private final long openedAt = System.currentTimeMillis();
     private boolean saleSettings;
     private boolean localSaleSelected = true;
     private boolean marketSaleSelected;
@@ -261,7 +262,8 @@ public final class RentalManagementScreen extends Screen {
         }
         if (selected.auctionListed()
                 && !selected.ownerId().equals(currentPlayerId())) {
-            bidInput = createAmountInput(left + 150, top + 216, selected.salePriceCents() / 100.0);
+            bidInput = createAmountInput(left + 150, top + 216,
+                    selected.salePriceCents() / 100.0 + (selected.auctionBidderId().isEmpty() ? 0 : 0.01));
             addRenderableWidget(bidInput);
             addRenderableWidget(Button.builder(
                     Component.translatable("economy.cityregions_realestate.place_bid"),
@@ -271,48 +273,63 @@ public final class RentalManagementScreen extends Screen {
     }
 
     private void buildSaleSettings(int left, int top, int panelWidth) {
-        if (!selected.saleMode().equals("NONE")) {
-            addRenderableWidget(Button.builder(
-                    Component.translatable("economy.cityregions_realestate.cancel_sale"),
-                    button -> RegionNetwork.requestCancelSaleListing(selected.id())
-            ).bounds(left + 10, top + 218, panelWidth - 20, 20).build());
-            return;
-        }
         if (!selected.tenantId().isEmpty() || selected.rollingBack()) {
             return;
         }
-        salePriceInput = createAmountInput(left + 150, top + 116, 0);
-        if (!salePriceDraft.isBlank()) {
-            salePriceInput.setValue(salePriceDraft);
-        }
-        salePriceInput.setResponder(value -> salePriceDraft = value);
-        addRenderableWidget(salePriceInput);
-        int optionWidth = (panelWidth - 28) / 3;
-        addListingToggle(left + 10, top + 146, optionWidth, "local_sale_toggle", localSaleSelected,
-                value -> localSaleSelected = value);
-        addListingToggle(left + 14 + optionWidth, top + 146, optionWidth, "market_sale_toggle", marketSaleSelected,
-                value -> marketSaleSelected = value);
-        addListingToggle(left + 18 + optionWidth * 2, top + 146, optionWidth, "auction_toggle", auctionSelected,
-                value -> auctionSelected = value);
-        auctionDurationButton = Button.builder(
-                Component.translatable(
-                        "economy.cityregions_realestate.auction_duration",
-                        AUCTION_DURATIONS_DAYS[auctionDurationIndex]
-                ),
-                button -> {
-                    if (salePriceInput != null) {
-                        salePriceDraft = salePriceInput.getValue();
-                    }
-                    auctionDurationIndex = (auctionDurationIndex + 1) % AUCTION_DURATIONS_DAYS.length;
-                    rebuildWidgets();
+        boolean auction = selected.auctionListed();
+        boolean direct = selected.localSaleListed() || selected.marketSaleListed();
+        if (!auction) {
+            salePriceInput = createAmountInput(left + 150, top + 104,
+                    direct ? selected.directSalePriceCents() / 100.0 : 0);
+            if (direct) {
+                // Direct and marketplace offers share one price, fixed by the first of them.
+                salePriceInput.setEditable(false);
+            } else {
+                if (!salePriceDraft.isBlank()) {
+                    salePriceInput.setValue(salePriceDraft);
                 }
-        ).bounds(left + 10, top + 174, panelWidth - 20, 20).build();
-        auctionDurationButton.active = auctionSelected;
-        addRenderableWidget(auctionDurationButton);
-        addRenderableWidget(Button.builder(
-                Component.translatable("economy.cityregions_realestate.publish_sale_listings"),
-                button -> submitSaleListing()
-        ).bounds(left + 10, top + 202, panelWidth - 20, 20).build());
+                salePriceInput.setResponder(value -> salePriceDraft = value);
+            }
+            addRenderableWidget(salePriceInput);
+        }
+        int width = panelWidth - 20;
+        addChannelButton(left + 10, top + 130, width, 1, selected.localSaleListed(), auction,
+                "channel_local");
+        addChannelButton(left + 10, top + 154, width, 2, selected.marketSaleListed(), auction,
+                "channel_market");
+        addChannelButton(left + 10, top + 178, width, 3, auction, direct, "channel_auction");
+        if (!auction && !direct) {
+            addRenderableWidget(Button.builder(
+                    Component.translatable(
+                            "economy.cityregions_realestate.auction_duration",
+                            AUCTION_DURATIONS_DAYS[auctionDurationIndex]
+                    ),
+                    button -> {
+                        if (salePriceInput != null) {
+                            salePriceDraft = salePriceInput.getValue();
+                        }
+                        auctionDurationIndex = (auctionDurationIndex + 1) % AUCTION_DURATIONS_DAYS.length;
+                        rebuildWidgets();
+                    }
+            ).bounds(left + 10, top + 202, width, 20).build());
+        }
+    }
+
+    private void addChannelButton(int x, int y, int width, int channel, boolean listed, boolean blocked, String key) {
+        Button button = Button.builder(
+                Component.translatable("economy.cityregions_realestate." + key + (listed ? "_cancel" : "")),
+                current -> {
+                    if (listed) {
+                        RegionNetwork.requestCancelSaleListing(selected.id(), channel);
+                    } else {
+                        submitSaleListing(channel);
+                    }
+                }
+        ).bounds(x, y, width, 20).build();
+        button.active = listed
+                ? !(channel == 3 && !selected.auctionBidderId().isEmpty())
+                : !blocked;
+        addRenderableWidget(button);
     }
 
     private void addListingToggle(
@@ -582,16 +599,15 @@ public final class RentalManagementScreen extends Screen {
         }
     }
 
-    private void submitSaleListing() {
+    private void submitSaleListing(int channel) {
         try {
+            boolean localSaleSelected = channel == 1;
+            boolean marketSaleSelected = channel == 2;
+            boolean auctionSelected = channel == 3;
             long price = new BigDecimal(salePriceInput.getValue())
                     .setScale(2, RoundingMode.HALF_UP)
                     .movePointRight(2)
                     .longValueExact();
-            if (!localSaleSelected && !marketSaleSelected && !auctionSelected) {
-                error = Component.translatable("economy.cityregions_realestate.select_sale_channel").getString();
-                return;
-            }
             long auctionStepMillis = auctionSelected
                     ? AUCTION_DURATIONS_DAYS[auctionDurationIndex] * 24L * 60 * 60 * 1_000
                     : 0;
@@ -780,6 +796,16 @@ public final class RentalManagementScreen extends Screen {
                     ),
                     left + 10, top + 112, 0xFFFFCC77);
         }
+        if (!isOwner() && selected.auctionListed()) {
+            renderAuctionInfo(graphics, left, top + 146);
+            graphics.drawString(font,
+                    Component.translatable("economy.cityregions_realestate.auction_fee_notice",
+                            500),
+                    left + 10, top + 178, 0xFFB7C2D0);
+            graphics.drawString(font,
+                    Component.translatable("economy.cityregions_realestate.your_bid"),
+                    left + 10, top + 222, 0xFFD0D8E2);
+        }
         if (isOwner() && selected.marketplaceRentListed() && selected.rentalApplicants().isEmpty()) {
             graphics.drawString(font, Component.translatable(
                             "economy.cityregions_realestate.market_rent_expiry",
@@ -807,52 +833,61 @@ public final class RentalManagementScreen extends Screen {
     }
 
     private void renderSaleSettings(GuiGraphics graphics, int left, int top) {
-        if (selected.saleMode().equals("NONE")) {
-            if (!selected.tenantId().isEmpty() || selected.rollingBack()) {
-                graphics.drawString(font,
-                        Component.translatable("economy.cityregions_realestate.sale_blocked_by_rental"                        ),
-                        left + 10, top + 124, 0xFFFFCC77);
-            } else {
-                graphics.drawString(font, Component.translatable("economy.cityregions_realestate.sale_price_input"),
-                            left + 10, top + 120, 0xFFD0D8E2);
-                graphics.drawString(font, Component.translatable(
-                                "economy.cityregions_realestate.sale_fee_notice", 0.5, 1.0),
-                        left + 10, top + 232, 0xFFB7C2D0);
-            }
+        if (!selected.tenantId().isEmpty() || selected.rollingBack()) {
+            graphics.drawString(font,
+                    Component.translatable("economy.cityregions_realestate.sale_blocked_by_rental"),
+                    left + 10, top + 124, 0xFFFFCC77);
             return;
         }
-        int infoY = top + 124;
-        if (selected.localSaleListed()) {
-            graphics.drawString(font, Component.translatable(
-                            "economy.cityregions_realestate.sale_local_status",
-                            selected.directSalePriceCents() / 100.0
-                    ),
-                    left + 10, infoY, 0xFFD0D8E2);
-            infoY += 16;
-        }
-        if (selected.marketSaleListed()) {
-            graphics.drawString(font, Component.translatable(
-                            "economy.cityregions_realestate.sale_market_status",
-                            selected.directSalePriceCents() / 100.0
-                    ),
-                    left + 10, infoY, 0xFFD0D8E2);
-            infoY += 16;
-        }
+        boolean direct = selected.localSaleListed() || selected.marketSaleListed();
         if (selected.auctionListed()) {
-            graphics.drawString(font, Component.translatable(
-                            "economy.cityregions_realestate.sale_auction_status",
-                            selected.auctionPriceCents() / 100.0,
-                            date(selected.auctionExpiresAt())
-                    ),
-                    left + 10, infoY, 0xFFD0D8E2);
+            renderAuctionInfo(graphics, left, top + 204);
+            return;
         }
-        if (selected.marketSaleExpiresAt() > 0) {
-            graphics.drawString(font, Component.translatable(
-                            "economy.cityregions_realestate.sale_deadline",
-                            date(selected.marketSaleExpiresAt())
-                    ),
-                    left + 10, top + 178, 0xFFD0D8E2);
+        graphics.drawString(font, Component.translatable("economy.cityregions_realestate.sale_price_input"),
+                left + 10, top + 108, 0xFFD0D8E2);
+        if (direct) {
+            if (selected.marketSaleExpiresAt() > 0) {
+                graphics.drawString(font, Component.translatable(
+                                "economy.cityregions_realestate.sale_deadline",
+                                date(selected.marketSaleExpiresAt())
+                        ),
+                        left + 10, top + 206, 0xFFD0D8E2);
+            }
+            graphics.drawString(font,
+                    Component.translatable("economy.cityregions_realestate.direct_sign_hint"),
+                    left + 10, top + 220, 0xFFB7C2D0);
         }
+        graphics.drawString(font, Component.translatable(
+                        "economy.cityregions_realestate.sale_fee_notice", 0.5, 1.0),
+                left + 10, top + 234, 0xFFB7C2D0);
+    }
+
+    /** Current bid, the leading bidder and the live countdown of an auction lot. */
+    private void renderAuctionInfo(GuiGraphics graphics, int left, int y) {
+        long remaining = Math.max(0, selected.auctionRemainingMillis()
+                - (System.currentTimeMillis() - openedAt));
+        Component leader = selected.auctionBidderName().isBlank()
+                ? Component.translatable("economy.cityregions_realestate.auction_no_bids")
+                : Component.literal(selected.auctionBidderName());
+        graphics.drawString(font, Component.translatable(
+                        "economy.cityregions_realestate.auction_current",
+                        selected.auctionPriceCents() / 100.0, leader),
+                left + 10, y, 0xFFD0D8E2);
+        graphics.drawString(font, Component.translatable(
+                        "economy.cityregions_realestate.auction_remaining", duration(remaining)),
+                left + 10, y + 14, remaining < 5L * 60 * 1_000 ? 0xFFFFCC77 : 0xFFD0D8E2);
+    }
+
+    private static String duration(long millis) {
+        long seconds = millis / 1_000;
+        long days = seconds / 86_400;
+        long hours = seconds % 86_400 / 3_600;
+        long minutes = seconds % 3_600 / 60;
+        long rest = seconds % 60;
+        return days > 0
+                ? String.format("%d д %02d:%02d:%02d", days, hours, minutes, rest)
+                : String.format("%02d:%02d:%02d", hours, minutes, rest);
     }
 
     private enum PropertyListMode {

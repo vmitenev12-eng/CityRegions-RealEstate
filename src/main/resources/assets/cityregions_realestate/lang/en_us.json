@@ -290,5 +290,20 @@
   "gui.cityregions_realestate.hub.market": "Market and auctions",
   "gui.cityregions_realestate.hub.owned": "My property",
   "gui.cityregions_realestate.hub.rented": "Rented",
-  "gui.cityregions_realestate.hub.empty": "Nothing here yet."
+  "gui.cityregions_realestate.hub.empty": "Nothing here yet.",
+  "economy.cityregions_realestate.channel_local": "List: at the door (sign)",
+  "economy.cityregions_realestate.channel_local_cancel": "Remove: direct sale at the door",
+  "economy.cityregions_realestate.channel_market": "List: on the exchange",
+  "economy.cityregions_realestate.channel_market_cancel": "Remove: exchange listing",
+  "economy.cityregions_realestate.channel_auction": "List: auction",
+  "economy.cityregions_realestate.channel_auction_cancel": "Remove auction (while no bids)",
+  "economy.cityregions_realestate.direct_too_far": "Direct offers only work next to the premises (within 10 blocks).",
+  "economy.cityregions_realestate.already_leading": "Your bid is already the highest.",
+  "economy.cityregions_realestate.auction_has_bids": "An auction with bids cannot be removed: it runs to the end.",
+  "economy.cityregions_realestate.direct_sign_hint": "The direct price is only shown at the door (within 10 blocks).",
+  "economy.cityregions_realestate.auction_no_bids": "no bids",
+  "economy.cityregions_realestate.auction_current": "Bid: %s — leader: %s",
+  "economy.cityregions_realestate.auction_remaining": "Time left: %s",
+  "economy.cityregions_realestate.auction_fee_notice": "Every bid costs +%s coins fee (non-refundable). The bid amount is held.",
+  "economy.cityregions_realestate.your_bid": "Your bid"
 }

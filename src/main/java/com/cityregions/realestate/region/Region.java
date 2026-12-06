@@ -439,6 +439,11 @@ public final class Region {
         );
     }
 
+    /**
+     * Adds sale channels. Direct and marketplace listings share one price and can be combined or added
+     * one after another; an auction is exclusive: it can only start with no other listing and nothing
+     * else can be added while it runs.
+     */
     public boolean configureSaleListings(
             boolean local,
             boolean marketplace,
@@ -449,43 +454,86 @@ public final class Region {
     ) {
         long maxAuctionStep = 14L * 24 * 60 * 60 * 1_000;
         if (type != Type.PROPERTY || (!local && !marketplace && !auction) || priceCents <= 0
-                || priceCents > 1_000_000_000_000L || tenant != null || rollingBack
-                || saleMode() != SaleMode.NONE || nowMillis <= 0) {
+                || priceCents > 1_000_000_000_000L || tenant != null || rollingBack || nowMillis <= 0) {
             return false;
         }
-        if (auction
-                && auctionStepMillis != 3L * 24 * 60 * 60 * 1_000
-                && auctionStepMillis != 7L * 24 * 60 * 60 * 1_000
-                && auctionStepMillis != maxAuctionStep) {
+        if (auction) {
+            if (local || marketplace || saleMode() != SaleMode.NONE
+                    || auctionStepMillis != 3L * 24 * 60 * 60 * 1_000
+                    && auctionStepMillis != 7L * 24 * 60 * 60 * 1_000
+                    && auctionStepMillis != maxAuctionStep) {
+                return false;
+            }
+            auctionListed = true;
+            auctionStartingPriceCents = priceCents;
+            salePriceCents = priceCents;
+            saleListedAt = nowMillis;
+            this.auctionStepMillis = auctionStepMillis;
+            auctionExpiresAt = nowMillis + auctionStepMillis;
+            auctionBidder = null;
+            saleMode = saleMode();
+            return true;
+        }
+        if (auctionListed || auctionStepMillis != 0
+                || local && localSaleListed || marketplace && marketSaleListed) {
             return false;
         }
-        if (!auction && auctionStepMillis != 0) {
-            return false;
+        if (saleMode() == SaleMode.NONE) {
+            saleListedAt = nowMillis;
         }
-        localSaleListed = local;
-        marketSaleListed = marketplace;
-        auctionListed = auction;
-        directSalePriceCents = local || marketplace ? priceCents : 0;
-        auctionStartingPriceCents = auction ? priceCents : 0;
-        salePriceCents = auction ? priceCents : 0;
-        saleListedAt = nowMillis;
-        this.auctionStepMillis = auction ? auctionStepMillis : 0;
-        marketSaleExpiresAt = marketplace ? nowMillis + 14L * 24 * 60 * 60 * 1_000 : 0;
-        auctionExpiresAt = auction ? Math.min(nowMillis + auctionStepMillis, nowMillis + maxAuctionStep) : 0;
-        auctionBidder = null;
+        if (directSalePriceCents <= 0) {
+            directSalePriceCents = priceCents;
+        }
+        if (local) {
+            localSaleListed = true;
+        }
+        if (marketplace) {
+            marketSaleListed = true;
+            marketSaleExpiresAt = nowMillis + 14L * 24 * 60 * 60 * 1_000;
+        }
         saleMode = saleMode();
         return true;
     }
 
+    public void disableLocalSale() {
+        localSaleListed = false;
+        if (!marketSaleListed && !auctionListed) {
+            clearSaleListing();
+        }
+        saleMode = saleMode();
+    }
+
+    public void disableMarketSale() {
+        expireMarketplaceSaleListing();
+    }
+
+    /** Squared distance from a point to the nearest part of this region (0 when inside). */
+    public double distanceSqTo(double x, double y, double z) {
+        double best = Double.MAX_VALUE;
+        for (Cuboid zone : zones) {
+            double dx = Math.max(Math.max(zone.minX() - x, 0), x - (zone.maxX() + 1));
+            double dy = Math.max(Math.max(zone.minY() - y, 0), y - (zone.maxY() + 1));
+            double dz = Math.max(Math.max(zone.minZ() - z, 0), z - (zone.maxZ() + 1));
+            best = Math.min(best, dx * dx + dy * dy + dz * dz);
+        }
+        return best;
+    }
+
+    /**
+     * A bid must beat the standing one (the first bid may equal the starting price). A bid in the last
+     * five minutes extends the lot by thirty minutes.
+     */
     public boolean placeAuctionBid(UUID bidder, long bidCents, long nowMillis) {
-        if (!auctionListed || bidder.equals(owner) || nowMillis >= auctionExpiresAt
+        if (!auctionListed || bidder.equals(owner) || bidder.equals(auctionBidder)
+                || nowMillis >= auctionExpiresAt
                 || (auctionBidder == null ? bidCents < salePriceCents : bidCents <= salePriceCents)) {
             return false;
         }
         salePriceCents = bidCents;
         auctionBidder = bidder;
-        long maxEnd = saleListedAt + 14L * 24 * 60 * 60 * 1_000;
-        auctionExpiresAt = Math.min(nowMillis + auctionStepMillis, maxEnd);
+        if (auctionExpiresAt - nowMillis <= 5L * 60 * 1_000) {
+            auctionExpiresAt += 30L * 60 * 1_000;
+        }
         return true;
     }
 

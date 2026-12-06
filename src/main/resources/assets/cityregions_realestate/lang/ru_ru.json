@@ -290,5 +290,20 @@
   "gui.cityregions_realestate.hub.market": "Биржа и аукционы",
   "gui.cityregions_realestate.hub.owned": "Моё жильё",
   "gui.cityregions_realestate.hub.rented": "Арендованное",
-  "gui.cityregions_realestate.hub.empty": "Здесь пока ничего нет."
+  "gui.cityregions_realestate.hub.empty": "Здесь пока ничего нет.",
+  "economy.cityregions_realestate.channel_local": "Выставить: у двери (табличка)",
+  "economy.cityregions_realestate.channel_local_cancel": "Снять: прямая продажа у двери",
+  "economy.cityregions_realestate.channel_market": "Выставить: на биржу",
+  "economy.cityregions_realestate.channel_market_cancel": "Снять: объявление на бирже",
+  "economy.cityregions_realestate.channel_auction": "Выставить: на аукцион",
+  "economy.cityregions_realestate.channel_auction_cancel": "Снять аукцион (пока нет ставок)",
+  "economy.cityregions_realestate.direct_too_far": "Прямое предложение действует только рядом с помещением (до 10 блоков).",
+  "economy.cityregions_realestate.already_leading": "Ваша ставка уже самая высокая.",
+  "economy.cityregions_realestate.auction_has_bids": "Аукцион со ставками нельзя снять: он идёт до конца.",
+  "economy.cityregions_realestate.direct_sign_hint": "Прямую цену видят только у двери (до 10 блоков).",
+  "economy.cityregions_realestate.auction_no_bids": "ставок нет",
+  "economy.cityregions_realestate.auction_current": "Ставка: %s — лидер: %s",
+  "economy.cityregions_realestate.auction_remaining": "Осталось: %s",
+  "economy.cityregions_realestate.auction_fee_notice": "Каждая ставка +%s монет взноса (не возвращается). Сумма ставки резервируется.",
+  "economy.cityregions_realestate.your_bid": "Ваша ставка"
 }

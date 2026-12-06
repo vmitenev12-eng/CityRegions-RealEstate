@@ -20,7 +20,17 @@ public final class RentalService {
     public static boolean apply(ServerPlayer applicant, String propertyId) {
         RegionData data = RegionData.get(applicant.serverLevel());
         Region property = data.region(propertyId);
-        if (property == null || !data.applyForRental(propertyId, applicant.getUUID())) {
+        if (property == null) {
+            return false;
+        }
+        boolean viaMarketplace = property.marketplaceRentListed()
+                && System.currentTimeMillis() < property.marketplaceRentExpiresAt();
+        if (!viaMarketplace && property.distanceSqTo(applicant.getX(), applicant.getY(), applicant.getZ())
+                > PropertyTradeService.DIRECT_DEAL_RADIUS_SQ) {
+            applicant.sendSystemMessage(Component.translatable("economy.cityregions_realestate.direct_too_far"));
+            return false;
+        }
+        if (!data.applyForRental(propertyId, applicant.getUUID())) {
             return false;
         }
         notify(applicant.serverLevel(), property.owner(),

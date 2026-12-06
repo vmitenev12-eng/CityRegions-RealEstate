@@ -32,7 +32,7 @@ import java.util.UUID;
 import java.util.function.Supplier;
 
 public final class RegionNetwork {
-    private static final String PROTOCOL_VERSION = "13";
+    private static final String PROTOCOL_VERSION = "14";
     private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(CityRegionsMod.MOD_ID, "main"),
             () -> PROTOCOL_VERSION,
@@ -270,7 +270,12 @@ public final class RegionNetwork {
     }
 
     public static void requestCancelSaleListing(String propertyId) {
-        CHANNEL.sendToServer(new GuiActionPacket(GuiAction.CANCEL_SALE_LISTING, propertyId, "", -1, 0));
+        requestCancelSaleListing(propertyId, 0);
+    }
+
+    /** channel: 0 = all, 1 = direct (sign), 2 = marketplace, 3 = auction. */
+    public static void requestCancelSaleListing(String propertyId, int channel) {
+        CHANNEL.sendToServer(new GuiActionPacket(GuiAction.CANCEL_SALE_LISTING, propertyId, "", -1, channel));
     }
 
     public static void requestBuyProperty(String propertyId) {
@@ -751,18 +756,6 @@ public final class RegionNetwork {
         }
 
         private void listForSale(ServerPlayer player) {
-            long fee = valueA > 0 && valueA <= 1_000_000_000_000L
-                    ? ((flagValue & 2) != 0 ? (valueA * 50 + 5_000) / 10_000 : 0)
-                    + ((flagValue & 4) != 0 ? (valueA * 100 + 5_000) / 10_000 : 0)
-                    : 0;
-            if (fee > 0 && EconomyService.balanceCents(player.serverLevel(), player.getUUID())
-                    .filter(balance -> balance >= fee).isEmpty()) {
-                player.sendSystemMessage(Component.translatable(
-                        "economy.cityregions_realestate.insufficient_listing_balance",
-                        fee / 100.0
-                ));
-                return;
-            }
             if (flagValue <= 0 || (flagValue & ~7) != 0
                     || !PropertyTradeService.configureSaleListings(
                             player,
@@ -781,7 +774,7 @@ public final class RegionNetwork {
         }
 
         private void cancelSaleListing(ServerPlayer player) {
-            if (!PropertyTradeService.cancelListing(player, regionId)) {
+            if (!PropertyTradeService.cancelListing(player, regionId, flagValue)) {
                 player.sendSystemMessage(Component.translatable("economy.cityregions_realestate.sale_cancel_failed"));
                 return;
             }
@@ -1395,6 +1388,8 @@ public final class RegionNetwork {
             long salePriceCents,
             long saleExpiresAt,
             String auctionBidderId,
+            String auctionBidderName,
+            long auctionRemainingMillis,
             String tenantId,
             String tenantName,
             long nextPaymentAt,
@@ -1484,6 +1479,10 @@ public final class RegionNetwork {
                     region.salePriceCents(),
                     region.saleExpiresAt(),
                     region.auctionBidder() == null ? "" : region.auctionBidder().toString(),
+                    region.auctionBidder() == null
+                            ? "" : AccessInfo.from(region.auctionBidder(), server).playerName(),
+                    region.auctionListed()
+                            ? Math.max(0, region.auctionExpiresAt() - System.currentTimeMillis()) : 0,
                     tenantId == null ? "" : tenantId.toString(),
                     tenantName,
                     region.nextPaymentAt(),
@@ -1535,6 +1534,8 @@ public final class RegionNetwork {
             buffer.writeLong(salePriceCents);
             buffer.writeLong(saleExpiresAt);
             buffer.writeUtf(auctionBidderId);
+            buffer.writeUtf(auctionBidderName);
+            buffer.writeLong(auctionRemainingMillis);
             buffer.writeUtf(tenantId);
             buffer.writeUtf(tenantName);
             buffer.writeLong(nextPaymentAt);
@@ -1586,6 +1587,8 @@ public final class RegionNetwork {
             long salePriceCents = buffer.readLong();
             long saleExpiresAt = buffer.readLong();
             String auctionBidderId = buffer.readUtf();
+            String auctionBidderName = buffer.readUtf();
+            long auctionRemainingMillis = buffer.readLong();
             String tenantId = buffer.readUtf();
             String tenantName = buffer.readUtf();
             long nextPaymentAt = buffer.readLong();
@@ -1662,6 +1665,8 @@ public final class RegionNetwork {
                     salePriceCents,
                     saleExpiresAt,
                     auctionBidderId,
+                    auctionBidderName,
+                    auctionRemainingMillis,
                     tenantId,
                     tenantName,
                     nextPaymentAt,
