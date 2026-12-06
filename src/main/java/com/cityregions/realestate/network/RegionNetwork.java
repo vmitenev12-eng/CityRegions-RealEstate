@@ -548,7 +548,9 @@ public final class RegionNetwork {
             valueB = buffer.readLong();
             valueC = buffer.readLong();
             valueD = buffer.readLong();
-            if (action == GuiAction.LIST_FOR_SALE ? flagValue > 7 : flagValue > 2) {
+            int maxFlagValue = action == GuiAction.LIST_FOR_SALE ? 7
+                    : action == GuiAction.CANCEL_SALE_LISTING ? 3 : 2;
+            if (flagValue > maxFlagValue) {
                 throw new IllegalArgumentException("Invalid flag value " + flagValue);
             }
         }
