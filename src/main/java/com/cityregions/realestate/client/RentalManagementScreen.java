@@ -84,7 +84,13 @@ public final class RentalManagementScreen extends Screen {
         int top = (height - 270) / 2;
         addRenderableWidget(Button.builder(
                 Component.translatable("gui.cityregions_realestate.back"),
-                button -> RegionNetwork.requestRefresh(selectedId)
+                button -> {
+                    if (selected == null && !canManage) {
+                        onClose();
+                    } else {
+                        RegionNetwork.requestRefresh(canManage ? selectedId : "");
+                    }
+                }
         ).bounds(left + 8, top + 22, 72, 20).build());
         if (selected != null && selected.type().equals("PROPERTY")) {
             addRenderableWidget(Button.builder(
@@ -141,7 +147,7 @@ public final class RentalManagementScreen extends Screen {
             addRenderableWidget(input);
         }
         periodInput = createDaysInput(
-                left + 150,
+                left + panelWidth - 212,
                 top + 64,
                 selected.rentalPeriodOverrideMillis() / (24L * 60 * 60 * 1_000)
         );
@@ -156,10 +162,15 @@ public final class RentalManagementScreen extends Screen {
         ).bounds(left + 10, top + 174, panelWidth - 20, 20).build());
         treasuryWithdrawInput = createAmountInput(left + 10, top + 220, 0);
         addRenderableWidget(treasuryWithdrawInput);
+        int withdrawWidth = (panelWidth - 160) / 2;
         addRenderableWidget(Button.builder(
                 Component.translatable("economy.cityregions_realestate.withdraw_treasury"),
                 button -> withdrawTreasury()
-        ).bounds(left + panelWidth - 150, top + 220, 140, 20).build());
+        ).bounds(left + 146, top + 220, withdrawWidth, 20).build());
+        addRenderableWidget(Button.builder(
+                Component.translatable("economy.cityregions_realestate.withdraw_all"),
+                button -> RegionNetwork.requestWithdrawAllCityTreasury(selected.id())
+        ).bounds(left + 150 + withdrawWidth, top + 220, withdrawWidth, 20).build());
     }
 
     private void buildPropertyControls(int left, int top, int panelWidth) {
@@ -176,7 +187,7 @@ public final class RentalManagementScreen extends Screen {
                         button -> saveRent()
                 ).bounds(left + panelWidth - 90, top + 106, 80, 20).build());
                 periodInput = createDaysInput(
-                        left + 150,
+                        left + panelWidth - 212,
                         top + 130,
                         selected.rentalPeriodOverrideMillis() / (24L * 60 * 60 * 1_000)
                 );
@@ -185,13 +196,25 @@ public final class RentalManagementScreen extends Screen {
                         Component.translatable("economy.cityregions_realestate.save_period"),
                         button -> saveRentalPeriod()
                 ).bounds(left + panelWidth - 120, top + 130, 110, 20).build());
+                int half = (panelWidth - 24) / 2;
                 addRenderableWidget(Button.builder(
                         tenantBuildToggleLabel(),
                         button -> RegionNetwork.requestSetTenantBuildAllowed(
                                 selected.id(),
                                 !selected.tenantBuildAllowed()
                         )
-                ).bounds(left + 10, top + 154, panelWidth - 20, 20).build());
+                ).bounds(left + 10, top + 154, half, 20).build());
+                addRenderableWidget(Button.builder(
+                        Component.translatable(
+                                "economy.cityregions_realestate.keep_renovation_toggle",
+                                Component.translatable(selected.keepRenovation()
+                                        ? "economy.cityregions_realestate.enabled"
+                                        : "economy.cityregions_realestate.disabled")),
+                        button -> RegionNetwork.requestSetKeepRenovation(
+                                selected.id(),
+                                !selected.keepRenovation()
+                        )
+                ).bounds(left + 14 + half, top + 154, half, 20).build());
                 if (selected.rentPriceCents() > 0) {
                     addRenderableWidget(Button.builder(
                             Component.translatable(selected.marketplaceRentListed()
@@ -220,7 +243,8 @@ public final class RentalManagementScreen extends Screen {
                     Component.translatable("economy.cityregions_realestate.end_rental"),
                     button -> RegionNetwork.requestEndRental(selected.id())
             ).bounds(left + 10, top + 144, panelWidth - 20, 20).build());
-        } else if (selected.marketplaceRentListed() && selected.tenantId().isEmpty()
+        } else if ((selected.marketplaceRentListed() || selected.directRentListed())
+                && selected.tenantId().isEmpty()
                 && !selected.rollingBack()
                 && selected.rentalApplicants().stream().noneMatch(
                         applicant -> applicant.playerId().equals(currentPlayerId()))) {
@@ -332,17 +356,17 @@ public final class RentalManagementScreen extends Screen {
             PropertyListMode[] modes = PropertyListMode.values();
             for (int index = 0; index < modes.length; index++) {
                 PropertyListMode mode = modes[index];
-                int row = index / 2;
-                int column = index % 2;
-                addRenderableWidget(Button.builder(
+                int tabWidth = (panelWidth - 28) / modes.length;
+                Button tab = Button.builder(
                         Component.translatable(mode.translationKey()),
                         button -> {
                             listMode = mode;
                             propertyPage = 0;
                             rebuildWidgets();
                         }
-                ).bounds(left + 10 + column * (panelWidth / 2), top + 50 + row * 24,
-                        (panelWidth - 24) / 2, 20).build());
+                ).bounds(left + 10 + index * (tabWidth + 4), top + 50, tabWidth, 20).build();
+                tab.active = mode != listMode;
+                addRenderableWidget(tab);
             }
 
             List<RegionInfo> properties = propertyEntries();
@@ -363,7 +387,7 @@ public final class RentalManagementScreen extends Screen {
                                 canManage,
                                 rentPeriodMillis
                         ))
-                ).bounds(left + 10, top + 100 + row * 22, panelWidth - 20, 20).build());
+                ).bounds(left + 10, top + 94 + row * 22, panelWidth - 20, 20).build());
         }
         if (pageCount > 1) {
             Button previous = Button.builder(
@@ -409,27 +433,20 @@ public final class RentalManagementScreen extends Screen {
     }
 
     private boolean isVisibleInMarket(RegionInfo region) {
+        boolean mine = region.ownerId().equals(currentPlayerId());
         return switch (listMode) {
-            case OWNED -> region.ownerId().equals(currentPlayerId());
-            case RENTALS -> region.marketplaceRentListed()
+            case OWNED -> mine;
+            case RENTED -> region.tenantId().equals(currentPlayerId());
+            // The exchange shows marketplace offers and auctions; direct deals are made at the sign.
+            case MARKET -> !mine && (region.marketplaceRentListed()
                     && region.marketplaceRentExpiresAt() > System.currentTimeMillis()
-                    && isAvailableForRent(region);
-            case SALES -> (region.localSaleListed() || region.marketSaleListed())
-                    && !region.ownerId().equals(currentPlayerId());
-            case AUCTIONS -> region.auctionListed()
-                    && !region.ownerId().equals(currentPlayerId());
+                    && isAvailableForRent(region)
+                    || region.marketSaleListed() || region.auctionListed());
         };
     }
 
     private String propertyLabel(RegionInfo property) {
         String address = address(property);
-        if (listMode == PropertyListMode.AUCTIONS && property.auctionListed()) {
-            return address + " — " + property.auctionPriceCents() / 100.0;
-        }
-        if (listMode == PropertyListMode.SALES
-                && (property.localSaleListed() || property.marketSaleListed())) {
-            return address + " — " + property.directSalePriceCents() / 100.0;
-        }
         if (property.localSaleListed() || property.marketSaleListed()) {
             return address + " — " + property.directSalePriceCents() / 100.0;
         }
@@ -498,7 +515,7 @@ public final class RentalManagementScreen extends Screen {
     }
 
     private EditBox createDaysInput(int x, int y, long days) {
-        EditBox input = new EditBox(font, x, y, 130, 20, Component.empty());
+        EditBox input = new EditBox(font, x, y, 80, 20, Component.empty());
         input.setValue(Long.toString(days));
         input.setFilter(candidate -> candidate.matches("[0-9]{0,3}"));
         return input;
@@ -647,13 +664,13 @@ public final class RentalManagementScreen extends Screen {
         graphics.drawCenteredString(font, title, width / 2, top + 8, 0xFFFFFFFF);
         if (selected == null) {
             Component heading = Component.translatable(listMode.translationKey());
-            graphics.drawCenteredString(font, heading, width / 2, top + 90, 0xFFD0D8E2);
+            graphics.drawCenteredString(font, heading, width / 2, top + 78, 0xFFD0D8E2);
             if (propertyEntries().isEmpty()) {
                 graphics.drawCenteredString(
                         font,
                         Component.translatable("economy.cityregions_realestate.market_empty"),
                         width / 2,
-                        top + 116,
+                        top + 104,
                         0xFFB7C2D0
                 );
             }
@@ -839,10 +856,9 @@ public final class RentalManagementScreen extends Screen {
     }
 
     private enum PropertyListMode {
-        OWNED("economy.cityregions_realestate.my_properties"),
-        RENTALS("economy.cityregions_realestate.available_rentals"),
-        SALES("economy.cityregions_realestate.available_sales"),
-        AUCTIONS("economy.cityregions_realestate.available_auctions");
+        MARKET("gui.cityregions_realestate.hub.market"),
+        OWNED("gui.cityregions_realestate.hub.owned"),
+        RENTED("gui.cityregions_realestate.hub.rented");
 
         private final String translationKey;
 

@@ -77,6 +77,7 @@ public final class Region {
     private boolean rollingBack;
     private boolean snapshotLimitReached;
     private boolean tenantBuildAllowed;
+    private boolean keepRenovation;
     private boolean marketplaceRentListed;
     private long marketplaceRentExpiresAt;
     private SaleMode saleMode = SaleMode.NONE;
@@ -327,6 +328,29 @@ public final class Region {
         return true;
     }
 
+    /** When true the tenant's changes stay after the lease ends instead of being rolled back. */
+    public boolean keepRenovation() {
+        return keepRenovation;
+    }
+
+    public boolean setKeepRenovation(boolean keepRenovation) {
+        if (type != Type.PROPERTY) {
+            return false;
+        }
+        this.keepRenovation = keepRenovation;
+        return true;
+    }
+
+    public void discardRentalSnapshots() {
+        rentalSnapshots.clear();
+    }
+
+    /** A rent offer made by a trade sign: price set, free, and at least one sign on the premises. */
+    public boolean directRentAvailable() {
+        return type == Type.PROPERTY && rentPriceCents > 0 && tenant == null && !rollingBack
+                && !tradeSignPositions.isEmpty();
+    }
+
     public boolean tenantBuildAllowed() {
         return tenantBuildAllowed;
     }
@@ -509,6 +533,7 @@ public final class Region {
         rentalApplicants.clear();
         clearSaleListing();
         tenantBuildAllowed = false;
+        keepRenovation = false;
         marketplaceRentListed = false;
         marketplaceRentExpiresAt = 0;
     }
@@ -662,6 +687,10 @@ public final class Region {
         return Set.copyOf(tradeSignPositions);
     }
 
+    public void clearTradeSigns() {
+        tradeSignPositions.clear();
+    }
+
     public boolean addTradeSign(BlockPos pos) {
         return type == Type.PROPERTY && (tradeSignPositions.contains(pos)
                 || tradeSignPositions.size() < MAX_TRADE_SIGNS && tradeSignPositions.add(pos.immutable()));
@@ -757,6 +786,7 @@ public final class Region {
         tag.putBoolean("rollingBack", rollingBack);
         tag.putBoolean("snapshotLimitReached", snapshotLimitReached);
         tag.putBoolean("tenantBuildAllowed", tenantBuildAllowed);
+        tag.putBoolean("keepRenovation", keepRenovation);
         tag.putString("saleMode", saleMode().name());
         tag.putBoolean("localSaleListed", localSaleListed);
         tag.putBoolean("marketSaleListed", marketSaleListed);
@@ -861,6 +891,7 @@ public final class Region {
         region.rollingBack = tag.getBoolean("rollingBack");
         region.snapshotLimitReached = tag.getBoolean("snapshotLimitReached");
         region.tenantBuildAllowed = tag.getBoolean("tenantBuildAllowed");
+        region.keepRenovation = tag.getBoolean("keepRenovation");
         try {
             region.saleMode = SaleMode.valueOf(tag.getString("saleMode"));
         } catch (IllegalArgumentException exception) {

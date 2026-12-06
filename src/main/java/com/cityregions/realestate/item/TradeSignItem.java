@@ -85,6 +85,21 @@ public final class TradeSignItem extends SignItem {
         }
     }
 
+    /** A finished deal takes its signs down; the owner puts up a new one for the next offer. */
+    public static void removeSigns(ServerLevel level, RegionData data, Region property) {
+        if (property == null || !property.dimension().equals(level.dimension().location().toString())) {
+            return;
+        }
+        for (BlockPos pos : property.tradeSignPositions()) {
+            if (level.hasChunkAt(pos) && level.getBlockEntity(pos) instanceof SignBlockEntity sign
+                    && isTradeSign(sign)) {
+                level.removeBlock(pos, false);
+            }
+        }
+        property.clearTradeSigns();
+        data.setDirty();
+    }
+
     public static boolean isTradeSign(SignBlockEntity sign) {
         return MARKER.equals(sign.getFrontText().getMessage(0, false).getString());
     }

@@ -62,7 +62,12 @@ public final class PropertyTradeService {
         if (city == null) {
             return false;
         }
-        long fee = (marketplace ? percentage(priceCents, LISTING_FEE_BASIS_POINTS) : 0)
+        if (local && property.tradeSignPositions().isEmpty()) {
+            seller.sendSystemMessage(Component.translatable("economy.cityregions_realestate.direct_requires_sign"));
+            return false;
+        }
+        long fee = city.owner().equals(seller.getUUID()) ? 0
+                : (marketplace ? percentage(priceCents, LISTING_FEE_BASIS_POINTS) : 0)
                 + (auction ? percentage(priceCents, AUCTION_FEE_BASIS_POINTS) : 0);
         if (!data.canCreditCityTreasury(city.id(), fee)
                 || !hasBalanceForFee(seller, fee)
@@ -116,7 +121,8 @@ public final class PropertyTradeService {
         if (city == null) {
             return false;
         }
-        long fee = percentage(property.rentPriceCents(), LISTING_FEE_BASIS_POINTS);
+        long fee = city.owner().equals(seller.getUUID())
+                ? 0 : percentage(property.rentPriceCents(), LISTING_FEE_BASIS_POINTS);
         if (!data.canCreditCityTreasury(city.id(), fee) || !hasBalanceForFee(seller, fee)) {
             return false;
         }
@@ -274,8 +280,10 @@ public final class PropertyTradeService {
             return false;
         }
         UUID seller = property.owner();
-        long tax = percentage(price, city.saleTaxBasisPoints());
-        long commission = marketplaceSale
+        // The city owner trades without tax and commission; owners of buildings and premises pay them.
+        boolean exempt = city.owner().equals(seller);
+        long tax = exempt ? 0 : percentage(price, city.saleTaxBasisPoints());
+        long commission = marketplaceSale && !exempt
                 ? percentage(price, city.marketSaleCommissionBasisPoints())
                 : 0;
         long refund = rentalRefund(property, System.currentTimeMillis());
@@ -316,7 +324,7 @@ public final class PropertyTradeService {
         property.transferOwnershipFromSale(buyer);
         data.transferRooms(property, seller, buyer);
         data.setDirty();
-        TradeSignItem.refreshRegion(level, data, property);
+        TradeSignItem.removeSigns(level, data, property);
         notify(level, buyer,
                 Component.translatable("economy.cityregions_realestate.sale_completed", property.id()));
         notify(level, seller,

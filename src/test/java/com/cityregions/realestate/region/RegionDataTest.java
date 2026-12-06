@@ -579,4 +579,57 @@ class RegionDataTest {
         assertTrue(property.removeTradeSign(sign));
         assertFalse(property.removeTradeSign(sign));
     }
+
+    @Test
+    void signOfferAllowsApplicationsWithoutMarketplaceListingAndCanBeClearedAfterTheDeal() {
+        UUID owner = UUID.randomUUID();
+        UUID applicant = UUID.randomUUID();
+        RegionData data = new RegionData();
+        Region property = new Region(
+                "sign-property",
+                Region.Type.PROPERTY,
+                "minecraft:overworld",
+                "city",
+                owner,
+                new Cuboid(1, 60, 1, 4, 70, 4)
+        );
+        assertTrue(property.setRentPriceCents(1_000));
+        assertTrue(data.create(property));
+
+        assertFalse(property.directRentAvailable());
+        assertFalse(data.applyForRental(property.id(), applicant));
+        assertTrue(property.addTradeSign(new BlockPos(2, 61, 1)));
+        assertTrue(property.directRentAvailable());
+        assertTrue(data.applyForRental(property.id(), applicant));
+
+        property.clearTradeSigns();
+        assertTrue(property.tradeSignPositions().isEmpty());
+        assertFalse(property.directRentAvailable());
+    }
+
+    @Test
+    void keepRenovationDiscardsSnapshotsInsteadOfRollingBack() {
+        UUID owner = UUID.randomUUID();
+        UUID tenant = UUID.randomUUID();
+        RegionData data = new RegionData();
+        Region property = new Region(
+                "keep-property",
+                Region.Type.PROPERTY,
+                "minecraft:overworld",
+                "city",
+                owner,
+                new Cuboid(1, 60, 1, 4, 70, 4)
+        );
+        assertTrue(property.setRentPriceCents(1_000));
+        assertTrue(property.addTradeSign(new BlockPos(2, 61, 1)));
+        assertTrue(data.create(property));
+        assertTrue(data.applyForRental(property.id(), tenant));
+        assertTrue(data.approveRental(property.id(), owner, tenant, System.currentTimeMillis()));
+        assertTrue(property.setKeepRenovation(true));
+
+        assertTrue(data.beginRentalRollback(property.id(), owner));
+        assertFalse(property.rollingBack());
+        assertEquals(0, property.rentalSnapshotCount());
+        assertTrue(Region.load(property.save()).keepRenovation());
+    }
 }
