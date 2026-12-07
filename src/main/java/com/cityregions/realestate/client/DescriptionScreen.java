@@ -26,6 +26,7 @@ public final class DescriptionScreen extends Screen {
     private final String regionId;
     private final String text;
     private final boolean editable;
+    private final int photoCount;
     private final Screen previous;
     private MultiLineEditBox editor;
     private String draft;
@@ -36,7 +37,9 @@ public final class DescriptionScreen extends Screen {
     private int top;
     private int panelWidth;
 
-    private DescriptionScreen(String regionId, String title, String text, boolean editable, Screen previous) {
+    private DescriptionScreen(String regionId, String title, String text, boolean editable, int photoCount,
+                              Screen previous) {
+        this.photoCount = photoCount;
         super(Component.translatable("gui.cityregions_realestate.description_title", title));
         this.regionId = regionId;
         this.text = text;
@@ -45,10 +48,10 @@ public final class DescriptionScreen extends Screen {
         this.previous = previous;
     }
 
-    public static void open(String regionId, String title, String text, boolean editable) {
+    public static void open(String regionId, String title, String text, boolean editable, int photoCount) {
         Minecraft minecraft = Minecraft.getInstance();
         Screen current = minecraft.screen instanceof DescriptionScreen existing ? existing.previous : minecraft.screen;
-        minecraft.setScreen(new DescriptionScreen(regionId, title, text, editable, current));
+        minecraft.setScreen(new DescriptionScreen(regionId, title, text, editable, photoCount, current));
     }
 
     @Override
@@ -58,9 +61,12 @@ public final class DescriptionScreen extends Screen {
         top = Math.max(4, (height - PANEL_HEIGHT) / 2);
         int panelHeight = Math.min(PANEL_HEIGHT, height - 8);
         int bodyTop = top + 30;
-        int bodyHeight = panelHeight - 64;
+        int bodyHeight = panelHeight - 64 - (editable ? 34 : 0);
         int buttonTop = top + panelHeight - 26;
+        Component photosLabel = Component.translatable("gui.cityregions_realestate.photos", photoCount);
         if (editable) {
+            addRenderableWidget(Button.builder(photosLabel, button -> openPhotos())
+                    .bounds(left + 10, buttonTop - 24, panelWidth - 20, 20).build());
             editor = new MultiLineEditBox(font, left + 10, bodyTop, panelWidth - 20, bodyHeight,
                     Component.translatable("gui.cityregions_realestate.description_hint"), Component.empty());
             editor.setCharacterLimit(Region.MAX_DESCRIPTION_LENGTH);
@@ -84,10 +90,19 @@ public final class DescriptionScreen extends Screen {
                     .bounds(left + panelWidth - 34, bodyTop, 24, 24).build());
             addRenderableWidget(Button.builder(Component.literal("▼"), button -> scroll(visibleLines - 1))
                     .bounds(left + panelWidth - 34, bodyTop + bodyHeight - 24, 24, 24).build());
+            int half = (panelWidth - 24) / 2;
+            Button photos = Button.builder(photosLabel, button -> openPhotos())
+                    .bounds(left + 10, buttonTop, half, 20).build();
+            photos.active = photoCount > 0;
+            addRenderableWidget(photos);
             addRenderableWidget(Button.builder(Component.translatable("gui.cityregions_realestate.back"),
                     button -> onClose()
-            ).bounds(left + 10, buttonTop, panelWidth - 20, 20).build());
+            ).bounds(left + 14 + half, buttonTop, half, 20).build());
         }
+    }
+
+    private void openPhotos() {
+        PhotoGalleryScreen.open(regionId, title.getString(), photoCount, editable, this);
     }
 
     private void scroll(int delta) {
@@ -113,7 +128,7 @@ public final class DescriptionScreen extends Screen {
                 0xFFFFFFFF);
         if (editable) {
             graphics.drawString(font, Component.translatable("gui.cityregions_realestate.description_counter",
-                    draft.length(), Region.MAX_DESCRIPTION_LENGTH), left + 10, top + panelHeight - 38, 0xFFB7C2D0);
+                    draft.length(), Region.MAX_DESCRIPTION_LENGTH), left + 10, top + panelHeight - 64, 0xFFB7C2D0);
         } else {
             int y = top + 34;
             for (int i = firstLine; i < Math.min(lines.size(), firstLine + visibleLines); i++) {

@@ -465,6 +465,9 @@ public final class RegionEvents {
         net.minecraft.server.MinecraftServer server = event.getServer();
         RentalService.tick(server.overworld());
         PropertyTradeService.tick(server.overworld());
+        if (event.getServer().getTickCount() % 600 == 0) {
+            com.cityregions.realestate.photo.PhotoService.tick(server.overworld());
+        }
         RegionData data = RegionData.get(server.overworld());
         for (net.minecraft.server.level.ServerLevel level : server.getAllLevels()) {
             data.processRentalRollbacks(level);

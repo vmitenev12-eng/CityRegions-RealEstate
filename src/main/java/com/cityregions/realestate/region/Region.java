@@ -107,6 +107,8 @@ public final class Region {
     /** Free text shown on request next to the listing; empty when the owner wrote none. */
     private String description = "";
     public static final int MAX_DESCRIPTION_LENGTH = 1000;
+    /** How many listing photos are stored for this unit; the images themselves live on disk. */
+    private int photoCount;
     private boolean marketplaceRentListed;
     private long marketplaceRentExpiresAt;
     private SaleMode saleMode = SaleMode.NONE;
@@ -360,6 +362,14 @@ public final class Region {
     /** When true the tenant's changes stay after the lease ends instead of being rolled back. */
     public boolean keepRenovation() {
         return keepRenovation;
+    }
+
+    public int photoCount() {
+        return photoCount;
+    }
+
+    public void setPhotoCount(int count) {
+        photoCount = Math.max(0, Math.min(10, count));
     }
 
     public String description() {
@@ -647,6 +657,7 @@ public final class Region {
         tenantBuildAllowed = false;
         keepRenovation = false;
         description = "";
+        photoCount = 0;
         marketplaceRentListed = false;
         marketplaceRentExpiresAt = 0;
     }
@@ -901,6 +912,7 @@ public final class Region {
         tag.putBoolean("tenantBuildAllowed", tenantBuildAllowed);
         tag.putBoolean("keepRenovation", keepRenovation);
         tag.putString("description", description);
+        tag.putInt("photoCount", photoCount);
         tag.putString("saleMode", saleMode().name());
         tag.putBoolean("localSaleListed", localSaleListed);
         tag.putBoolean("marketSaleListed", marketSaleListed);
@@ -1008,6 +1020,7 @@ public final class Region {
         region.keepRenovation = tag.getBoolean("keepRenovation");
         String savedDescription = sanitizeDescription(tag.getString("description"));
         region.description = savedDescription == null ? "" : savedDescription;
+        region.photoCount = Math.max(0, Math.min(10, tag.getInt("photoCount")));
         try {
             region.saleMode = SaleMode.valueOf(tag.getString("saleMode"));
         } catch (IllegalArgumentException exception) {

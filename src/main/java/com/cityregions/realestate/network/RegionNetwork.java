@@ -32,7 +32,7 @@ import java.util.UUID;
 import java.util.function.Supplier;
 
 public final class RegionNetwork {
-    private static final String PROTOCOL_VERSION = "17";
+    private static final String PROTOCOL_VERSION = "18";
     private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(CityRegionsMod.MOD_ID, "main"),
             () -> PROTOCOL_VERSION,
@@ -55,6 +55,16 @@ public final class RegionNetwork {
                 .decoder(RegionSnapshotPacket::new)
                 .consumerMainThread(RegionSnapshotPacket::handle)
                 .add();
+        CHANNEL.messageBuilder(PhotoUploadPacket.class, packetId++, NetworkDirection.PLAY_TO_SERVER)
+                .encoder(PhotoUploadPacket::encode)
+                .decoder(PhotoUploadPacket::new)
+                .consumerMainThread(PhotoUploadPacket::handle)
+                .add();
+        CHANNEL.messageBuilder(PhotoDataPacket.class, packetId++, NetworkDirection.PLAY_TO_CLIENT)
+                .encoder(PhotoDataPacket::encode)
+                .decoder(PhotoDataPacket::new)
+                .consumerMainThread(PhotoDataPacket::handle)
+                .add();
         CHANNEL.messageBuilder(DescriptionPacket.class, packetId++, NetworkDirection.PLAY_TO_CLIENT)
                 .encoder(DescriptionPacket::encode)
                 .decoder(DescriptionPacket::new)
@@ -67,13 +77,180 @@ public final class RegionNetwork {
                 .add();
     }
 
+    public static final int PHOTO_CHUNK_BYTES = 24_000;
+    private static final int PHOTO_MAX_CHUNKS = 8;
+    private static final long PHOTO_UPLOAD_COOLDOWN_MILLIS = 2_000;
+    private static final java.util.Map<UUID, PendingUpload> PENDING_UPLOADS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Map<UUID, Long> LAST_UPLOAD = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static final class PendingUpload {
+        private final String regionId;
+        private final int total;
+        private final java.io.ByteArrayOutputStream data = new java.io.ByteArrayOutputStream();
+        private int next;
+
+        private PendingUpload(String regionId, int total) {
+            this.regionId = regionId;
+            this.total = total;
+        }
+    }
+
+    public static void sendPhotoToServer(String regionId, byte[] jpeg) {
+        int total = (jpeg.length + PHOTO_CHUNK_BYTES - 1) / PHOTO_CHUNK_BYTES;
+        for (int index = 0; index < total; index++) {
+            int from = index * PHOTO_CHUNK_BYTES;
+            CHANNEL.sendToServer(new PhotoUploadPacket(regionId, index, total,
+                    java.util.Arrays.copyOfRange(jpeg, from, Math.min(jpeg.length, from + PHOTO_CHUNK_BYTES))));
+        }
+    }
+
+    public static void requestPhoto(String regionId, int slot) {
+        CHANNEL.sendToServer(new GuiActionPacket(GuiAction.REQUEST_PHOTO, regionId, "", slot, 0));
+    }
+
+    public static void requestDeletePhoto(String regionId, int slot) {
+        CHANNEL.sendToServer(new GuiActionPacket(GuiAction.DELETE_PHOTO, regionId, "", slot, 0));
+    }
+
+    private static final class PhotoUploadPacket {
+        private final String regionId;
+        private final int index;
+        private final int total;
+        private final byte[] data;
+
+        private PhotoUploadPacket(String regionId, int index, int total, byte[] data) {
+            this.regionId = regionId;
+            this.index = index;
+            this.total = total;
+            this.data = data;
+        }
+
+        private PhotoUploadPacket(FriendlyByteBuf buffer) {
+            this(buffer.readUtf(128), buffer.readVarInt(), buffer.readVarInt(), buffer.readByteArray(PHOTO_CHUNK_BYTES));
+        }
+
+        private void encode(FriendlyByteBuf buffer) {
+            buffer.writeUtf(regionId, 128);
+            buffer.writeVarInt(index);
+            buffer.writeVarInt(total);
+            buffer.writeByteArray(data);
+        }
+
+        private void handle(Supplier<NetworkEvent.Context> contextSupplier) {
+            NetworkEvent.Context context = contextSupplier.get();
+            ServerPlayer player = context.getSender();
+            context.enqueueWork(() -> {
+                if (player != null) {
+                    receive(player);
+                }
+            });
+            context.setPacketHandled(true);
+        }
+
+        private void receive(ServerPlayer player) {
+            UUID id = player.getUUID();
+            PendingUpload pending = PENDING_UPLOADS.get(id);
+            if (index == 0) {
+                if (total < 1 || total > PHOTO_MAX_CHUNKS
+                        || System.currentTimeMillis() - LAST_UPLOAD.getOrDefault(id, 0L)
+                        < PHOTO_UPLOAD_COOLDOWN_MILLIS) {
+                    PENDING_UPLOADS.remove(id);
+                    return;
+                }
+                pending = new PendingUpload(regionId, total);
+                PENDING_UPLOADS.put(id, pending);
+            }
+            if (pending == null || index != pending.next || total != pending.total
+                    || !regionId.equals(pending.regionId)) {
+                PENDING_UPLOADS.remove(id);
+                return;
+            }
+            pending.data.writeBytes(data);
+            pending.next++;
+            if (pending.next < pending.total) {
+                return;
+            }
+            LAST_UPLOAD.put(id, System.currentTimeMillis());
+            PENDING_UPLOADS.remove(id);
+            finish(player, pending.regionId, pending.data.toByteArray());
+        }
+
+        private void finish(ServerPlayer player, String regionId, byte[] raw) {
+            RegionData data = RegionData.get(player.serverLevel());
+            Region region = data.region(regionId);
+            if (region == null || !GuiActionPacket.canEditDescription(player, region)
+                    || !com.cityregions.realestate.photo.PhotoService.isListed(region)) {
+                player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.photo_not_listed"));
+                return;
+            }
+            try {
+                byte[] jpeg = com.cityregions.realestate.photo.PhotoCodec.reencode(
+                        raw, com.cityregions.realestate.photo.PhotoCodec.MAX_SIDE);
+                int count = com.cityregions.realestate.photo.PhotoService.store(player.serverLevel())
+                        .add(regionId, jpeg);
+                if (count < 0) {
+                    player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.photo_limit"));
+                    return;
+                }
+                region.setPhotoCount(count);
+                data.setDirty();
+                CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new PhotoDataPacket(regionId, -1, 0, count, new byte[0]));
+            } catch (java.io.IOException exception) {
+                player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.photo_rejected"));
+            }
+        }
+    }
+
+    /** Server to client: one chunk of a photo, or (slot -1) the new photo count of the object. */
+    private static final class PhotoDataPacket {
+        private final String regionId;
+        private final int slot;
+        private final int index;
+        private final int total;
+        private final byte[] data;
+
+        private PhotoDataPacket(String regionId, int slot, int index, int total, byte[] data) {
+            this.regionId = regionId;
+            this.slot = slot;
+            this.index = index;
+            this.total = total;
+            this.data = data;
+        }
+
+        private PhotoDataPacket(FriendlyByteBuf buffer) {
+            this(buffer.readUtf(128), buffer.readVarInt() - 1, buffer.readVarInt(), buffer.readVarInt(),
+                    buffer.readByteArray(PHOTO_CHUNK_BYTES));
+        }
+
+        private void encode(FriendlyByteBuf buffer) {
+            buffer.writeUtf(regionId, 128);
+            buffer.writeVarInt(slot + 1);
+            buffer.writeVarInt(index);
+            buffer.writeVarInt(total);
+            buffer.writeByteArray(data);
+        }
+
+        private void handle(Supplier<NetworkEvent.Context> contextSupplier) {
+            NetworkEvent.Context context = contextSupplier.get();
+            context.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(
+                    Dist.CLIENT,
+                    () -> () -> com.cityregions.realestate.client.PhotoGalleryScreen.receive(
+                            regionId, slot, index, total, data)
+            ));
+            context.setPacketHandled(true);
+        }
+    }
+
     private static final class DescriptionPacket {
         private final String regionId;
         private final String title;
         private final String text;
         private final boolean editable;
+        private final int photoCount;
 
-        private DescriptionPacket(String regionId, String title, String text, boolean editable) {
+        private DescriptionPacket(String regionId, String title, String text, boolean editable, int photoCount) {
+            this.photoCount = photoCount;
             this.regionId = regionId;
             this.title = title;
             this.text = text;
@@ -82,7 +259,7 @@ public final class RegionNetwork {
 
         private DescriptionPacket(FriendlyByteBuf buffer) {
             this(buffer.readUtf(128), buffer.readUtf(256),
-                    buffer.readUtf(Region.MAX_DESCRIPTION_LENGTH), buffer.readBoolean());
+                    buffer.readUtf(Region.MAX_DESCRIPTION_LENGTH), buffer.readBoolean(), buffer.readVarInt());
         }
 
         private void encode(FriendlyByteBuf buffer) {
@@ -90,6 +267,7 @@ public final class RegionNetwork {
             buffer.writeUtf(title, 256);
             buffer.writeUtf(text, Region.MAX_DESCRIPTION_LENGTH);
             buffer.writeBoolean(editable);
+            buffer.writeVarInt(photoCount);
         }
 
         private void handle(Supplier<NetworkEvent.Context> contextSupplier) {
@@ -97,7 +275,7 @@ public final class RegionNetwork {
             context.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(
                     Dist.CLIENT,
                     () -> () -> com.cityregions.realestate.client.DescriptionScreen.open(
-                            regionId, title, text, editable)
+                            regionId, title, text, editable, photoCount)
             ));
             context.setPacketHandled(true);
         }
@@ -499,7 +677,9 @@ public final class RegionNetwork {
         GIVE_WAND,
         GIVE_ROOM_MARKER,
         GET_DESCRIPTION,
-        SET_DESCRIPTION
+        SET_DESCRIPTION,
+        REQUEST_PHOTO,
+        DELETE_PHOTO
     }
 
     private static final int MAX_ACTIONS_PER_SECOND = 30;
@@ -518,6 +698,8 @@ public final class RegionNetwork {
 
     public static void forgetPlayer(UUID player) {
         ACTION_BUDGET.remove(player);
+        PENDING_UPLOADS.remove(player);
+        LAST_UPLOAD.remove(player);
     }
 
     private static final class GuiActionPacket {
@@ -663,7 +845,7 @@ public final class RegionNetwork {
                         // Owners tune the flags of their own house, entrance, premises or room.
                         SET_FLAG,
                         // Both check the listing and ownership themselves.
-                        GET_DESCRIPTION, SET_DESCRIPTION,
+                        GET_DESCRIPTION, SET_DESCRIPTION, REQUEST_PHOTO, DELETE_PHOTO,
                         // These check ownership themselves: owners may manage rooms in their premises.
                         OPEN_CREATE_GUI, CREATE_REGION, DELETE_REGION, GIVE_ROOM_MARKER -> true;
                 default -> false;
@@ -700,6 +882,8 @@ public final class RegionNetwork {
                 case SET_KEEP_RENOVATION -> setKeepRenovation(player);
                 case GET_DESCRIPTION -> sendDescription(player);
                 case SET_DESCRIPTION -> setDescription(player);
+                case REQUEST_PHOTO -> sendPhoto(player);
+                case DELETE_PHOTO -> deletePhoto(player);
                 case SET_TAX_RATE -> setTaxRate(player);
                 case SET_CITY_TRADE_RATES -> setCityTradeRates(player);
                 case WITHDRAW_CITY_TREASURY -> withdrawCityTreasury(player);
@@ -953,7 +1137,47 @@ public final class RegionNetwork {
             }
             CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new DescriptionPacket(
                     region.id(), RegionInfo.addressOf(region), region.description(),
-                    canEditDescription(player, region)));
+                    canEditDescription(player, region), region.photoCount()));
+        }
+
+        private void sendPhoto(ServerPlayer player) {
+            Region region = RegionData.get(player.serverLevel()).region(regionId);
+            if (region == null || !canReadDescription(player, region)
+                    || flagOrdinal < 0 || flagOrdinal >= region.photoCount()) {
+                return;
+            }
+            try {
+                byte[] jpeg = com.cityregions.realestate.photo.PhotoService.store(player.serverLevel())
+                        .read(regionId, flagOrdinal);
+                int total = (jpeg.length + PHOTO_CHUNK_BYTES - 1) / PHOTO_CHUNK_BYTES;
+                for (int index = 0; index < total; index++) {
+                    int from = index * PHOTO_CHUNK_BYTES;
+                    CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new PhotoDataPacket(regionId,
+                            flagOrdinal, index, total,
+                            java.util.Arrays.copyOfRange(jpeg, from, Math.min(jpeg.length, from + PHOTO_CHUNK_BYTES))));
+                }
+            } catch (java.io.IOException ignored) {
+                // The file is gone; the count is fixed by the next clean-up.
+            }
+        }
+
+        private void deletePhoto(ServerPlayer player) {
+            RegionData data = RegionData.get(player.serverLevel());
+            Region region = data.region(regionId);
+            if (region == null || !canEditDescription(player, region)) {
+                player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.permission_denied"));
+                return;
+            }
+            try {
+                int count = com.cityregions.realestate.photo.PhotoService.store(player.serverLevel())
+                        .remove(regionId, flagOrdinal);
+                region.setPhotoCount(count);
+                data.setDirty();
+                CHANNEL.send(PacketDistributor.PLAYER.with(() -> player),
+                        new PhotoDataPacket(regionId, -1, 0, count, new byte[0]));
+            } catch (java.io.IOException exception) {
+                player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.photo_rejected"));
+            }
         }
 
         private void setDescription(ServerPlayer player) {
@@ -1132,6 +1356,7 @@ public final class RegionNetwork {
             }
             String returnCityId = region.type() == Region.Type.CITY ? ""
                     : data.isRoom(region) ? region.parentRegionId() : region.parentCityId();
+            com.cityregions.realestate.photo.PhotoService.store(player.serverLevel()).removeAll(regionId);
             int deletedCount = data.delete(regionId);
             if (deletedCount == 0) {
                 player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.region_missing"));
@@ -1535,6 +1760,7 @@ public final class RegionNetwork {
             boolean keepRenovation,
             boolean directRentListed,
             boolean hasDescription,
+            int photoCount,
             int zoneCount,
             List<Integer> flags,
             List<AccessInfo> members,
@@ -1635,6 +1861,7 @@ public final class RegionNetwork {
                     region.keepRenovation(),
                     region.directRentAvailable(),
                     !region.description().isEmpty(),
+                    region.photoCount(),
                     region.zones().size(),
                     List.copyOf(flagValues),
                     members,
@@ -1689,6 +1916,7 @@ public final class RegionNetwork {
             buffer.writeBoolean(keepRenovation);
             buffer.writeBoolean(directRentListed);
             buffer.writeBoolean(hasDescription);
+            buffer.writeVarInt(photoCount);
             buffer.writeVarInt(zoneCount);
             buffer.writeVarInt(flags.size());
             flags.forEach(buffer::writeByte);
@@ -1743,6 +1971,7 @@ public final class RegionNetwork {
             boolean keepRenovation = buffer.readBoolean();
             boolean directRentListed = buffer.readBoolean();
             boolean hasDescription = buffer.readBoolean();
+            int photoCount = buffer.readVarInt();
             int zoneCount = buffer.readVarInt();
             int flagCount = buffer.readVarInt();
             if (flagCount != Region.Flag.values().length || zoneCount < 0
@@ -1822,6 +2051,7 @@ public final class RegionNetwork {
                     keepRenovation,
                     directRentListed,
                     hasDescription,
+                    photoCount,
                     zoneCount,
                     List.copyOf(flags),
                     members,

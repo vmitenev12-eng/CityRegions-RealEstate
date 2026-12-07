@@ -141,7 +141,7 @@ public final class RentalManagementScreen extends Screen {
                         Component.translatable("gui.cityregions_realestate.description"),
                         button -> RegionNetwork.requestDescription(selected.id())
                 ).bounds(left + 18 + tabWidth * 2, top + 50, tabWidth, 20).build());
-            } else if (selected.hasDescription()) {
+            } else if (selected.hasDescription() || selected.photoCount() > 0) {
                 addRenderableWidget(Button.builder(
                         Component.translatable("gui.cityregions_realestate.description"),
                         button -> RegionNetwork.requestDescription(selected.id())
