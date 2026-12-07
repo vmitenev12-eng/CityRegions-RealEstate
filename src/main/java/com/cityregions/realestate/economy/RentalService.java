@@ -98,6 +98,7 @@ public final class RentalService {
         if (!data.beginRentalRollback(propertyId, actor.getUUID())) {
             return false;
         }
+        com.cityregions.realestate.api.ApiEvents.rentalEnded(property, owner, tenant);
         TradeSignItem.refreshRegion(actor.serverLevel(), data, property);
         notify(actor.serverLevel(), tenant,
                 Component.translatable("economy.cityregions_realestate.rental_ended", propertyId));
@@ -291,6 +292,7 @@ public final class RentalService {
         if (!data.beginRentalRollback(property.id(), owner)) {
             throw new IllegalStateException("Could not end expired rental " + property.id());
         }
+        com.cityregions.realestate.api.ApiEvents.rentalEnded(property, owner, tenant);
         TradeSignItem.refreshRegion(level, data, property);
         notify(level, tenant,
                 Component.translatable("economy.cityregions_realestate.rental_expired", property.id()));

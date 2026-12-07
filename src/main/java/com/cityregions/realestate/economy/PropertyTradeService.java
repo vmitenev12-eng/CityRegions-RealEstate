@@ -381,6 +381,10 @@ public final class PropertyTradeService {
         property.transferOwnershipFromSale(buyer);
         data.transferRooms(property, seller, buyer);
         data.setDirty();
+        if (tenant != null) {
+            com.cityregions.realestate.api.ApiEvents.rentalEnded(property, seller, tenant);
+        }
+        com.cityregions.realestate.api.ApiEvents.ownerChanged(level, property, seller, buyer);
         TradeSignItem.removeSigns(level, data, property);
         notify(level, buyer,
                 Component.translatable("economy.cityregions_realestate.sale_completed", property.id()));

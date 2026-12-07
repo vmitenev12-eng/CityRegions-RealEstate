@@ -166,6 +166,17 @@ public final class RegionData extends SavedData {
                 .toList();
     }
 
+    /** How far an entrance may stick out of its house, so that navigation can find the door. */
+    public static final int ENTRANCE_PROTRUSION = 3;
+
+    /** The area in which a child of this kind may lie: entrances may protrude slightly from the house. */
+    private static List<Cuboid> coverageFor(RegionKind kind, Region parent) {
+        if (kind != RegionKind.ENTRANCE) {
+            return parent.zones();
+        }
+        return parent.zones().stream().map(zone -> zone.inflatedHorizontally(ENTRANCE_PROTRUSION)).toList();
+    }
+
     /** The region that a new region of this kind would be placed into, or null. */
     public Region parentFor(RegionKind kind, String dimension, Cuboid selection) {
         RegionKind parentKind = switch (kind) {
@@ -180,7 +191,7 @@ public final class RegionData extends SavedData {
         }
         return regions.values().stream()
                 .filter(region -> region.dimension().equals(dimension) && kindOf(region) == parentKind)
-                .filter(region -> selection.isCoveredBy(region.zones()))
+                .filter(region -> selection.isCoveredBy(coverageFor(kind, region)))
                 .findFirst()
                 .orElse(null);
     }
@@ -198,7 +209,7 @@ public final class RegionData extends SavedData {
             return true;
         }
         Region parent = parentOf(region);
-        return parent != null && zone.isCoveredBy(parent.zones())
+        return parent != null && zone.isCoveredBy(coverageFor(kindOf(region), parent))
                 && !overlapsSameKind(kindOf(region), region.dimension(), zone, region.id());
     }
 

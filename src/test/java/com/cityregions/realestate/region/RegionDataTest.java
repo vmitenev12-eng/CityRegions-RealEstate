@@ -797,4 +797,32 @@ class RegionDataTest {
         house.transferOwnershipFromSale(UUID.randomUUID());
         assertEquals("", house.description());
     }
+
+    @Test
+    void entranceMayStickOutOfHouseByAFewBlocksButNotFurther() {
+        UUID mayor = UUID.randomUUID();
+        UUID owner = UUID.randomUUID();
+        RegionData data = cityWithHouse(mayor, owner);
+        Cuboid near = new Cuboid(-RegionData.ENTRANCE_PROTRUSION, 0, 10, 10, 40, 20);
+        Cuboid far = new Cuboid(-RegionData.ENTRANCE_PROTRUSION - 1, 0, 25, 10, 40, 30);
+
+        Region entrance = data.register(RegionKind.ENTRANCE, "", DIM, near, near, "", "1", owner, false).region();
+        assertNotNull(entrance);
+        assertEquals(RegionData.RegisterStatus.NO_PARENT, data.register(RegionKind.ENTRANCE, "", DIM, far, far,
+                "", "2", owner, false).status());
+
+        EntrancePoint door = EntrancePoint.of(entrance.zones(), data.parentOf(entrance).zones());
+        assertEquals(-RegionData.ENTRANCE_PROTRUSION, door.x());
+        assertEquals(15, door.z());
+    }
+
+    @Test
+    void entrancePointIsTheCentreWhenNothingSticksOut() {
+        EntrancePoint door = EntrancePoint.of(
+                java.util.List.of(new Cuboid(0, 5, 0, 10, 9, 20)),
+                java.util.List.of(new Cuboid(0, 0, 0, 40, 40, 40)));
+        assertEquals(5, door.x());
+        assertEquals(5, door.y());
+        assertEquals(10, door.z());
+    }
 }

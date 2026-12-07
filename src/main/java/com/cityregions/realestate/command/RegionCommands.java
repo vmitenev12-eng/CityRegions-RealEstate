@@ -423,10 +423,13 @@ public final class RegionCommands {
             ));
             return 0;
         }
-        if (!data.changeOwner(region, profiles.iterator().next().getId())) {
+        java.util.UUID previousOwner = region.owner();
+        java.util.UUID newOwner = profiles.iterator().next().getId();
+        if (!data.changeOwner(region, newOwner)) {
             source.sendFailure(Component.translatable("economy.cityregions_realestate.owner_change_denied"));
             return 0;
         }
+        com.cityregions.realestate.api.ApiEvents.ownerChanged(source.getLevel(), region, previousOwner, newOwner);
         source.sendSuccess(() -> Component.literal("Владелец объекта обновлен."), true);
         return 1;
     }

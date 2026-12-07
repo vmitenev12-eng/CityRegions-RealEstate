@@ -1212,12 +1212,15 @@ public final class RegionNetwork {
                         ));
                         return;
                     }
+                    UUID previousOwner = region.owner();
                     if (!data.changeOwner(region, targetId)) {
                         player.sendSystemMessage(Component.translatable(
                                 "economy.cityregions_realestate.owner_change_denied"
                         ));
                         return;
                     }
+                    com.cityregions.realestate.api.ApiEvents.ownerChanged(
+                            player.serverLevel(), region, previousOwner, targetId);
                 }
                 case ADD_MEMBER -> region.addMember(targetId);
                 case REMOVE_MEMBER -> region.removeMember(targetId);
