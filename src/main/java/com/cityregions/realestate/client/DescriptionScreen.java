@@ -39,8 +39,8 @@ public final class DescriptionScreen extends Screen {
 
     private DescriptionScreen(String regionId, String title, String text, boolean editable, int photoCount,
                               Screen previous) {
-        this.photoCount = photoCount;
         super(Component.translatable("gui.cityregions_realestate.description_title", title));
+        this.photoCount = photoCount;
         this.regionId = regionId;
         this.text = text;
         this.draft = text;
