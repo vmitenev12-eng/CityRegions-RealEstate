@@ -32,7 +32,7 @@ import java.util.UUID;
 import java.util.function.Supplier;
 
 public final class RegionNetwork {
-    private static final String PROTOCOL_VERSION = "16";
+    private static final String PROTOCOL_VERSION = "17";
     private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(CityRegionsMod.MOD_ID, "main"),
             () -> PROTOCOL_VERSION,
@@ -55,11 +55,52 @@ public final class RegionNetwork {
                 .decoder(RegionSnapshotPacket::new)
                 .consumerMainThread(RegionSnapshotPacket::handle)
                 .add();
+        CHANNEL.messageBuilder(DescriptionPacket.class, packetId++, NetworkDirection.PLAY_TO_CLIENT)
+                .encoder(DescriptionPacket::encode)
+                .decoder(DescriptionPacket::new)
+                .consumerMainThread(DescriptionPacket::handle)
+                .add();
         CHANNEL.messageBuilder(CreateRegionContextPacket.class, packetId++, NetworkDirection.PLAY_TO_CLIENT)
                 .encoder(CreateRegionContextPacket::encode)
                 .decoder(CreateRegionContextPacket::new)
                 .consumerMainThread(CreateRegionContextPacket::handle)
                 .add();
+    }
+
+    private static final class DescriptionPacket {
+        private final String regionId;
+        private final String title;
+        private final String text;
+        private final boolean editable;
+
+        private DescriptionPacket(String regionId, String title, String text, boolean editable) {
+            this.regionId = regionId;
+            this.title = title;
+            this.text = text;
+            this.editable = editable;
+        }
+
+        private DescriptionPacket(FriendlyByteBuf buffer) {
+            this(buffer.readUtf(128), buffer.readUtf(256),
+                    buffer.readUtf(Region.MAX_DESCRIPTION_LENGTH), buffer.readBoolean());
+        }
+
+        private void encode(FriendlyByteBuf buffer) {
+            buffer.writeUtf(regionId, 128);
+            buffer.writeUtf(title, 256);
+            buffer.writeUtf(text, Region.MAX_DESCRIPTION_LENGTH);
+            buffer.writeBoolean(editable);
+        }
+
+        private void handle(Supplier<NetworkEvent.Context> contextSupplier) {
+            NetworkEvent.Context context = contextSupplier.get();
+            context.enqueueWork(() -> DistExecutor.unsafeRunWhenOn(
+                    Dist.CLIENT,
+                    () -> () -> com.cityregions.realestate.client.DescriptionScreen.open(
+                            regionId, title, text, editable)
+            ));
+            context.setPacketHandled(true);
+        }
     }
 
     public static void openFor(ServerPlayer player) {
@@ -147,6 +188,15 @@ public final class RegionNetwork {
                 0,
                 0
         ));
+    }
+
+    public static void requestDescription(String regionId) {
+        CHANNEL.sendToServer(new GuiActionPacket(GuiAction.GET_DESCRIPTION, regionId, "", -1, 0));
+    }
+
+    public static void requestSetDescription(String regionId, String text) {
+        CHANNEL.sendToServer(new GuiActionPacket(
+                GuiAction.SET_DESCRIPTION, regionId, "", -1, 0, "", "", text));
     }
 
     public static void requestSetKeepRenovation(String regionId, boolean keep) {
@@ -447,7 +497,9 @@ public final class RegionNetwork {
         DELETE_REGION,
         MERGE_SELECTION,
         GIVE_WAND,
-        GIVE_ROOM_MARKER
+        GIVE_ROOM_MARKER,
+        GET_DESCRIPTION,
+        SET_DESCRIPTION
     }
 
     private static final int MAX_ACTIONS_PER_SECOND = 30;
@@ -610,6 +662,8 @@ public final class RegionNetwork {
                         SET_CITY_TRADE_RATES, WITHDRAW_CITY_TREASURY,
                         // Owners tune the flags of their own house, entrance, premises or room.
                         SET_FLAG,
+                        // Both check the listing and ownership themselves.
+                        GET_DESCRIPTION, SET_DESCRIPTION,
                         // These check ownership themselves: owners may manage rooms in their premises.
                         OPEN_CREATE_GUI, CREATE_REGION, DELETE_REGION, GIVE_ROOM_MARKER -> true;
                 default -> false;
@@ -644,6 +698,8 @@ public final class RegionNetwork {
                 case SET_RENT_PRICE -> setRentPrice(player);
                 case SET_TENANT_BUILD_ALLOWED -> setTenantBuildAllowed(player);
                 case SET_KEEP_RENOVATION -> setKeepRenovation(player);
+                case GET_DESCRIPTION -> sendDescription(player);
+                case SET_DESCRIPTION -> setDescription(player);
                 case SET_TAX_RATE -> setTaxRate(player);
                 case SET_CITY_TRADE_RATES -> setCityTradeRates(player);
                 case WITHDRAW_CITY_TREASURY -> withdrawCityTreasury(player);
@@ -870,6 +926,50 @@ public final class RegionNetwork {
             }
             data.setDirty();
             player.sendSystemMessage(Component.translatable("economy.cityregions_realestate.tax_saved"));
+            sendRentalSnapshot(player, regionId);
+        }
+
+        private static boolean canEditDescription(ServerPlayer player, Region region) {
+            return region.type() != Region.Type.CITY
+                    && (PermissionLevels.canManageRegions(player.createCommandSourceStack())
+                    || region.owner().equals(player.getUUID())
+                    && region.tenant() == null && !region.rollingBack());
+        }
+
+        private static boolean canReadDescription(ServerPlayer player, Region region) {
+            return region.type() != Region.Type.CITY
+                    && (canEditDescription(player, region)
+                    || region.owner().equals(player.getUUID())
+                    || player.getUUID().equals(region.tenant())
+                    || region.localSaleListed() || region.marketSaleListed() || region.auctionListed()
+                    || region.directRentAvailable() || region.marketplaceRentListed());
+        }
+
+        private void sendDescription(ServerPlayer player) {
+            Region region = RegionData.get(player.serverLevel()).region(regionId);
+            if (region == null || !canReadDescription(player, region)) {
+                player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.permission_denied"));
+                return;
+            }
+            CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new DescriptionPacket(
+                    region.id(), RegionInfo.addressOf(region), region.description(),
+                    canEditDescription(player, region)));
+        }
+
+        private void setDescription(ServerPlayer player) {
+            RegionData data = RegionData.get(player.serverLevel());
+            Region region = data.region(regionId);
+            if (region == null || !canEditDescription(player, region)) {
+                player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.permission_denied"));
+                return;
+            }
+            if (!region.setDescription(unitName)) {
+                player.sendSystemMessage(Component.translatable(
+                        "gui.cityregions_realestate.description_too_long", Region.MAX_DESCRIPTION_LENGTH));
+                return;
+            }
+            data.setDirty();
+            player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.description_saved"));
             sendRentalSnapshot(player, regionId);
         }
 
@@ -1431,12 +1531,18 @@ public final class RegionNetwork {
             boolean tenantBuildAllowed,
             boolean keepRenovation,
             boolean directRentListed,
+            boolean hasDescription,
             int zoneCount,
             List<Integer> flags,
             List<AccessInfo> members,
             List<AccessInfo> blacklist,
             List<AccessInfo> rentalApplicants
     ) {
+        private static String addressOf(Region region) {
+            String address = (region.streetName() + " " + region.houseNumber()).strip();
+            return address.isEmpty() ? region.id() : address + " (" + region.id() + ")";
+        }
+
         private static RegionInfo from(
                 Region region,
                 MinecraftServer server,
@@ -1525,6 +1631,7 @@ public final class RegionNetwork {
                     region.tenantBuildAllowed(),
                     region.keepRenovation(),
                     region.directRentAvailable(),
+                    !region.description().isEmpty(),
                     region.zones().size(),
                     List.copyOf(flagValues),
                     members,
@@ -1578,6 +1685,7 @@ public final class RegionNetwork {
             buffer.writeBoolean(tenantBuildAllowed);
             buffer.writeBoolean(keepRenovation);
             buffer.writeBoolean(directRentListed);
+            buffer.writeBoolean(hasDescription);
             buffer.writeVarInt(zoneCount);
             buffer.writeVarInt(flags.size());
             flags.forEach(buffer::writeByte);
@@ -1631,6 +1739,7 @@ public final class RegionNetwork {
             boolean tenantBuildAllowed = buffer.readBoolean();
             boolean keepRenovation = buffer.readBoolean();
             boolean directRentListed = buffer.readBoolean();
+            boolean hasDescription = buffer.readBoolean();
             int zoneCount = buffer.readVarInt();
             int flagCount = buffer.readVarInt();
             if (flagCount != Region.Flag.values().length || zoneCount < 0
@@ -1709,6 +1818,7 @@ public final class RegionNetwork {
                     tenantBuildAllowed,
                     keepRenovation,
                     directRentListed,
+                    hasDescription,
                     zoneCount,
                     List.copyOf(flags),
                     members,

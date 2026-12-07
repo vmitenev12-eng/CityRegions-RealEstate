@@ -104,6 +104,9 @@ public final class Region {
     private boolean snapshotLimitReached;
     private boolean tenantBuildAllowed;
     private boolean keepRenovation;
+    /** Free text shown on request next to the listing; empty when the owner wrote none. */
+    private String description = "";
+    public static final int MAX_DESCRIPTION_LENGTH = 1000;
     private boolean marketplaceRentListed;
     private long marketplaceRentExpiresAt;
     private SaleMode saleMode = SaleMode.NONE;
@@ -359,6 +362,39 @@ public final class Region {
         return keepRenovation;
     }
 
+    public String description() {
+        return description;
+    }
+
+    /** Stores the text; returns false (and keeps the old one) when it is longer than the limit. */
+    public boolean setDescription(String text) {
+        String cleaned = sanitizeDescription(text);
+        if (cleaned == null) {
+            return false;
+        }
+        description = cleaned;
+        return true;
+    }
+
+    /** Trims, normalises line breaks and drops control characters; null when over the limit. */
+    public static String sanitizeDescription(String text) {
+        if (text == null) {
+            return "";
+        }
+        StringBuilder builder = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\r') {
+                continue;
+            }
+            if (c == '\n' || c >= ' ' && c != 127 && !Character.isISOControl(c)) {
+                builder.append(c);
+            }
+        }
+        String cleaned = builder.toString().strip();
+        return cleaned.length() > MAX_DESCRIPTION_LENGTH ? null : cleaned;
+    }
+
     public boolean setKeepRenovation(boolean keepRenovation) {
         if (type == Type.CITY) {
             return false;
@@ -610,6 +646,7 @@ public final class Region {
         clearSaleListing();
         tenantBuildAllowed = false;
         keepRenovation = false;
+        description = "";
         marketplaceRentListed = false;
         marketplaceRentExpiresAt = 0;
     }
@@ -863,6 +900,7 @@ public final class Region {
         tag.putBoolean("snapshotLimitReached", snapshotLimitReached);
         tag.putBoolean("tenantBuildAllowed", tenantBuildAllowed);
         tag.putBoolean("keepRenovation", keepRenovation);
+        tag.putString("description", description);
         tag.putString("saleMode", saleMode().name());
         tag.putBoolean("localSaleListed", localSaleListed);
         tag.putBoolean("marketSaleListed", marketSaleListed);
@@ -968,6 +1006,8 @@ public final class Region {
         region.snapshotLimitReached = tag.getBoolean("snapshotLimitReached");
         region.tenantBuildAllowed = tag.getBoolean("tenantBuildAllowed");
         region.keepRenovation = tag.getBoolean("keepRenovation");
+        String savedDescription = sanitizeDescription(tag.getString("description"));
+        region.description = savedDescription == null ? "" : savedDescription;
         try {
             region.saleMode = SaleMode.valueOf(tag.getString("saleMode"));
         } catch (IllegalArgumentException exception) {

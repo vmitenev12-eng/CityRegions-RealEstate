@@ -777,4 +777,24 @@ class RegionDataTest {
         assertEquals(neighbour, second.owner());
         assertTrue(data.changeOwner(house, buyer));
     }
+
+    @Test
+    void descriptionKeepsLineBreaksRejectsOverLimitAndClearsOnSale() {
+        UUID mayor = UUID.randomUUID();
+        UUID owner = UUID.randomUUID();
+        RegionData data = cityWithHouse(mayor, owner);
+        Region house = data.unitAt(new BlockPos(2, 2, 2), DIM);
+
+        assertEquals("", house.description());
+        assertTrue(house.setDescription("  Светлый дом\r\nРядом метро\u0007  "));
+        assertEquals("Светлый дом\nРядом метро", house.description());
+        assertTrue(house.setDescription("x".repeat(Region.MAX_DESCRIPTION_LENGTH)));
+        assertFalse(house.setDescription("x".repeat(Region.MAX_DESCRIPTION_LENGTH + 1)));
+        assertEquals(Region.MAX_DESCRIPTION_LENGTH, house.description().length());
+        assertEquals(Region.MAX_DESCRIPTION_LENGTH,
+                Region.load(house.save()).description().length());
+
+        house.transferOwnershipFromSale(UUID.randomUUID());
+        assertEquals("", house.description());
+    }
 }

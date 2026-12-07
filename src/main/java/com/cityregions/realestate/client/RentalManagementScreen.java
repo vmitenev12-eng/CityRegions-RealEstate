@@ -122,20 +122,30 @@ public final class RentalManagementScreen extends Screen {
             buildCityControls(left, top, panelWidth);
         } else {
             if (isOwner()) {
+                int tabWidth = (panelWidth - 28) / 3;
                 addRenderableWidget(Button.builder(
                         Component.translatable("economy.cityregions_realestate.rental_settings"),
                         button -> {
                             saleSettings = false;
                             rebuildWidgets();
                         }
-                ).bounds(left + 10, top + 50, (panelWidth - 24) / 2, 20).build());
+                ).bounds(left + 10, top + 50, tabWidth, 20).build());
                 addRenderableWidget(Button.builder(
                         Component.translatable("economy.cityregions_realestate.sale_settings"),
                         button -> {
                             saleSettings = true;
                             rebuildWidgets();
                         }
-                ).bounds(left + panelWidth / 2 + 2, top + 50, (panelWidth - 24) / 2, 20).build());
+                ).bounds(left + 14 + tabWidth, top + 50, tabWidth, 20).build());
+                addRenderableWidget(Button.builder(
+                        Component.translatable("gui.cityregions_realestate.description"),
+                        button -> RegionNetwork.requestDescription(selected.id())
+                ).bounds(left + 18 + tabWidth * 2, top + 50, tabWidth, 20).build());
+            } else if (selected.hasDescription()) {
+                addRenderableWidget(Button.builder(
+                        Component.translatable("gui.cityregions_realestate.description"),
+                        button -> RegionNetwork.requestDescription(selected.id())
+                ).bounds(left + 10, top + 244, panelWidth - 20, 20).build());
             }
             buildPropertyControls(left, top, panelWidth);
         }

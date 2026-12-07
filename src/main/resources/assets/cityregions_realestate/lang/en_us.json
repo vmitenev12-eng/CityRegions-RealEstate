@@ -363,5 +363,12 @@
   "gui.cityregions_realestate.kind.tag.house": "[House]",
   "gui.cityregions_realestate.kind.tag.entrance": "[Entr.]",
   "gui.cityregions_realestate.kind.tag.premises": "[Unit]",
-  "gui.cityregions_realestate.kind.tag.room": "[Room]"
+  "gui.cityregions_realestate.kind.tag.room": "[Room]",
+  "gui.cityregions_realestate.description": "Description",
+  "gui.cityregions_realestate.description_title": "Description: %s",
+  "gui.cityregions_realestate.description_hint": "Describe the property (optional)",
+  "gui.cityregions_realestate.description_empty": "No description added.",
+  "gui.cityregions_realestate.description_counter": "%s / %s",
+  "gui.cityregions_realestate.description_saved": "Description saved.",
+  "gui.cityregions_realestate.description_too_long": "The description may not be longer than %s characters."
 }

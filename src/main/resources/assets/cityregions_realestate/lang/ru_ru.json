@@ -363,5 +363,12 @@
   "gui.cityregions_realestate.kind.tag.house": "[Дом]",
   "gui.cityregions_realestate.kind.tag.entrance": "[Подъезд]",
   "gui.cityregions_realestate.kind.tag.premises": "[Пом.]",
-  "gui.cityregions_realestate.kind.tag.room": "[Комн.]"
+  "gui.cityregions_realestate.kind.tag.room": "[Комн.]",
+  "gui.cityregions_realestate.description": "Описание",
+  "gui.cityregions_realestate.description_title": "Описание: %s",
+  "gui.cityregions_realestate.description_hint": "Расскажите об объекте (необязательно)",
+  "gui.cityregions_realestate.description_empty": "Описание не добавлено.",
+  "gui.cityregions_realestate.description_counter": "%s / %s",
+  "gui.cityregions_realestate.description_saved": "Описание сохранено.",
+  "gui.cityregions_realestate.description_too_long": "Описание не должно быть длиннее %s символов."
 }
