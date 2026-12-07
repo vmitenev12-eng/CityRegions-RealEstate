@@ -54,7 +54,7 @@ public final class PropertyTradeService {
     ) {
         RegionData data = RegionData.get(seller.serverLevel());
         Region property = data.region(propertyId);
-        if (property == null || property.type() != Region.Type.PROPERTY
+        if (property == null || property.type() == Region.Type.CITY
                 || !property.owner().equals(seller.getUUID())
                 || property.tenant() != null || property.rollingBack()
                 || !data.isFreeForDeal(property)
@@ -120,7 +120,7 @@ public final class PropertyTradeService {
     public static boolean setMarketplaceRentListing(ServerPlayer seller, String propertyId, boolean listed) {
         RegionData data = RegionData.get(seller.serverLevel());
         Region property = data.region(propertyId);
-        if (property == null || property.type() != Region.Type.PROPERTY
+        if (property == null || property.type() == Region.Type.CITY
                 || !property.owner().equals(seller.getUUID())
                 || property.tenant() != null || property.rollingBack()) {
             return false;
@@ -168,7 +168,7 @@ public final class PropertyTradeService {
     public static boolean buy(ServerPlayer buyer, String propertyId) {
         RegionData data = RegionData.get(buyer.serverLevel());
         Region property = data.region(propertyId);
-        if (property == null || property.type() != Region.Type.PROPERTY
+        if (property == null || property.type() == Region.Type.CITY
                 || property.owner().equals(buyer.getUUID())
                 || (!property.localSaleListed() && !property.marketSaleListed())
                 || property.rollingBack()) {
@@ -193,7 +193,7 @@ public final class PropertyTradeService {
     public static boolean bid(ServerPlayer bidder, String propertyId, long bidCents) {
         RegionData data = RegionData.get(bidder.serverLevel());
         Region property = data.region(propertyId);
-        if (property == null || property.type() != Region.Type.PROPERTY
+        if (property == null || property.type() == Region.Type.CITY
                 || !property.auctionListed()
                 || property.owner().equals(bidder.getUUID())
                 || bidCents <= 0 || bidCents > MAX_PRICE_CENTS
@@ -280,7 +280,7 @@ public final class PropertyTradeService {
         RegionData data = RegionData.get(level);
         long now = System.currentTimeMillis();
         for (Region property : data.regions()) {
-            if (property.type() != Region.Type.PROPERTY) {
+            if (property.type() == Region.Type.CITY) {
                 continue;
             }
             boolean changed = false;

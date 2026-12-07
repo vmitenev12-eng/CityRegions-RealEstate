@@ -237,7 +237,7 @@ public final class RegionData extends SavedData {
             UUID actor,
             boolean operator
     ) {
-        if (!operator && kind != RegionKind.ROOM) {
+        if (!operator && (kind == RegionKind.CITY || kind == RegionKind.HOUSE)) {
             return Registration.failed(RegisterStatus.NOT_ALLOWED);
         }
         if (kind == RegionKind.CITY) {
@@ -253,13 +253,15 @@ public final class RegionData extends SavedData {
         if (parent == null) {
             return Registration.failed(RegisterStatus.NO_PARENT);
         }
-        if (kind == RegionKind.ROOM) {
+        if (parent.type() != Region.Type.CITY) {
+            // Owners divide their own house into entrances, an entrance into premises, premises into rooms.
             if (!operator && !parent.owner().equals(actor)) {
                 return Registration.failed(RegisterStatus.NOT_ALLOWED);
             }
-            if (parent.tenant() != null || parent.rollingBack() || parent.rentalSnapshotCount() > 0
-                    || parent.saleMode() != Region.SaleMode.NONE) {
-                return Registration.failed(RegisterStatus.PARENT_BUSY);
+            for (Region up = parent; up != null && up.type() != Region.Type.CITY; up = parentOf(up)) {
+                if (hasLease(up) || up.saleMode() != Region.SaleMode.NONE) {
+                    return Registration.failed(RegisterStatus.PARENT_BUSY);
+                }
             }
             if (childrenOf(parent.id()).size() >= MAX_ROOMS_PER_PREMISES) {
                 return Registration.failed(RegisterStatus.ROOM_LIMIT);
@@ -325,14 +327,40 @@ public final class RegionData extends SavedData {
                 || !room.owner().equals(premises.owner());
     }
 
-    /** The property whose rights apply at the position: an occupied room, otherwise its premises. */
-    public Region effectivePropertyAt(BlockPos pos, String dimension) {
-        Region literal = findAt(pos, dimension, Region.Type.PROPERTY);
-        if (literal == null || !isRoom(literal)) {
-            return literal;
+    /** The innermost house, entrance, premises or room at the position, whoever holds it. */
+    public Region unitAt(BlockPos pos, String dimension) {
+        Region property = findAt(pos, dimension, Region.Type.PROPERTY);
+        if (property != null) {
+            return property;
         }
-        Region premises = parentOf(literal);
-        return isSeparateRoom(literal, premises) || !premises.contains(pos) ? literal : premises;
+        Region entrance = findAt(pos, dimension, Region.Type.ENTRANCE);
+        return entrance != null ? entrance : findAt(pos, dimension, Region.Type.BUILDING);
+    }
+
+    /**
+     * The unit whose rights apply at the position: an occupied room, otherwise its premises; a house or
+     * entrance when nothing smaller is there. Units that belong to a leased house or entrance and have
+     * been neither sold nor rented on share its lease.
+     */
+    public Region effectivePropertyAt(BlockPos pos, String dimension) {
+        Region unit = unitAt(pos, dimension);
+        if (unit == null) {
+            return null;
+        }
+        if (isRoom(unit)) {
+            Region premises = parentOf(unit);
+            unit = isSeparateRoom(unit, premises) || !premises.contains(pos) ? unit : premises;
+        }
+        while (true) {
+            Region parent = parentOf(unit);
+            if (parent == null || parent.type() == Region.Type.CITY
+                    || parent.tenant() == null || parent.rollingBack()
+                    || !unit.owner().equals(parent.owner())
+                    || hasLease(unit) || unit.saleMode() != Region.SaleMode.NONE) {
+                return unit;
+            }
+            unit = parent;
+        }
     }
 
     private static boolean hasLease(Region region) {
@@ -340,51 +368,74 @@ public final class RegionData extends SavedData {
     }
 
     /**
-     * Premises and the owner's own rooms inside them cannot be rented or sold independently at the same
-     * time. Rooms that belong to someone else do not restrict anything.
+     * A unit cannot be rented or sold while the same owner's units around or inside it are rented or
+     * on sale. Units that belong to someone else restrict nothing.
      */
-    public boolean isFreeForDeal(Region property) {
-        if (property.type() != Region.Type.PROPERTY) {
+    public boolean isFreeForDeal(Region unit) {
+        if (unit.type() == Region.Type.CITY) {
             return false;
         }
-        if (isRoom(property)) {
-            Region premises = parentOf(property);
-            return !premises.owner().equals(property.owner())
-                    || !hasLease(premises) && premises.saleMode() == Region.SaleMode.NONE;
+        for (Region parent = parentOf(unit); parent != null && parent.type() != Region.Type.CITY;
+             parent = parentOf(parent)) {
+            if (parent.owner().equals(unit.owner())
+                    && (hasLease(parent) || parent.saleMode() != Region.SaleMode.NONE)) {
+                return false;
+            }
         }
-        return childrenOf(property.id()).stream()
-                .filter(room -> room.owner().equals(property.owner()))
-                .noneMatch(room -> hasLease(room) || room.saleMode() != Region.SaleMode.NONE);
+        return ownDescendants(unit).stream()
+                .noneMatch(child -> hasLease(child) || child.saleMode() != Region.SaleMode.NONE);
     }
 
-    /** Moves the previous owner's rooms to the new owner of the premises. */
-    public void transferRooms(Region premises, UUID previousOwner, UUID newOwner) {
-        for (Region room : childrenOf(premises.id())) {
-            if (room.type() == Region.Type.PROPERTY && room.owner().equals(previousOwner)) {
-                room.transferOwnershipFromSale(newOwner);
+    /** Units below the root that its owner still holds, reached without passing through someone else's. */
+    private List<Region> ownDescendants(Region root) {
+        List<Region> result = new ArrayList<>();
+        List<Region> queue = new ArrayList<>(List.of(root));
+        for (int i = 0; i < queue.size(); i++) {
+            for (Region child : childrenOf(queue.get(i).id())) {
+                if (child.owner().equals(root.owner())) {
+                    result.add(child);
+                    queue.add(child);
+                }
+            }
+        }
+        return result;
+    }
+
+    /** Moves everything the previous owner still held below the unit to the new owner. */
+    public void transferRooms(Region unit, UUID previousOwner, UUID newOwner) {
+        List<Region> queue = new ArrayList<>(List.of(unit));
+        for (int i = 0; i < queue.size(); i++) {
+            for (Region child : childrenOf(queue.get(i).id())) {
+                if (child.owner().equals(previousOwner)) {
+                    child.transferOwnershipFromSale(newOwner);
+                    queue.add(child);
+                }
             }
         }
         setDirty();
     }
 
-    public boolean changeOwner(Region property, UUID newOwner) {
-        if (property.type() != Region.Type.PROPERTY || property.tenant() != null || property.rollingBack()
-                || property.saleMode() != Region.SaleMode.NONE || !isFreeForDeal(property)) {
+    public boolean changeOwner(Region unit, UUID newOwner) {
+        if (unit.type() == Region.Type.CITY || unit.tenant() != null || unit.rollingBack()
+                || unit.saleMode() != Region.SaleMode.NONE || !isFreeForDeal(unit)) {
             return false;
         }
-        UUID previous = property.owner();
-        property.setOwner(newOwner);
+        UUID previous = unit.owner();
+        unit.setOwner(newOwner);
         if (!previous.equals(newOwner)) {
-            transferRooms(property, previous, newOwner);
+            transferRooms(unit, previous, newOwner);
         }
         setDirty();
         return true;
     }
 
-    /** Owners may remove their own rooms; everything else is removed by operators. */
+    /** Owners may remove what they cut out of their own units; cities and houses are removed by operators. */
     public boolean isOwnRoom(Region region, UUID player) {
-        return region != null && isRoom(region) && region.owner().equals(player)
-                && parentOf(region).owner().equals(player);
+        if (region == null || region.type() == Region.Type.CITY || !region.owner().equals(player)) {
+            return false;
+        }
+        Region parent = parentOf(region);
+        return parent != null && parent.type() != Region.Type.CITY && parent.owner().equals(player);
     }
 
     private List<Region> subtree(Region root) {
@@ -512,7 +563,7 @@ public final class RegionData extends SavedData {
 
     public boolean applyForRental(String propertyId, UUID player) {
         Region property = regions.get(propertyId);
-        if (property == null || property.type() != Region.Type.PROPERTY
+        if (property == null || property.type() == Region.Type.CITY
                 || property.rentPriceCents() <= 0 || property.rollingBack()
                 || !(property.directRentAvailable()
                 || property.marketplaceRentListed()
@@ -530,7 +581,7 @@ public final class RegionData extends SavedData {
 
     public boolean approveRental(String propertyId, UUID owner, UUID applicant, long nowMillis) {
         Region property = regions.get(propertyId);
-        if (property == null || property.type() != Region.Type.PROPERTY
+        if (property == null || property.type() == Region.Type.CITY
                 || !property.owner().equals(owner)
                 || !property.rentalApplicants().contains(applicant)
                 || property.tenant() != null || property.rollingBack()
@@ -559,7 +610,7 @@ public final class RegionData extends SavedData {
 
     public boolean beginRentalRollback(String propertyId, UUID actor) {
         Region property = regions.get(propertyId);
-        if (property == null || property.type() != Region.Type.PROPERTY || property.tenant() == null
+        if (property == null || property.type() == Region.Type.CITY || property.tenant() == null
                 || !(property.owner().equals(actor) || property.tenant().equals(actor))) {
             return false;
         }
@@ -863,7 +914,7 @@ public final class RegionData extends SavedData {
             data.graceMillis = DEFAULT_GRACE_MILLIS;
         }
         data.activeRentalRegions.addAll(data.regions.values().stream()
-                .filter(region -> region.type() == Region.Type.PROPERTY)
+                .filter(region -> region.type() != Region.Type.CITY)
                 .filter(region -> region.tenant() != null && !region.rollingBack())
                 .toList());
         return data;

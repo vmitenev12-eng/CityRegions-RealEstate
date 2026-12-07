@@ -764,7 +764,7 @@ public final class RegionNetwork {
             Region region = data.region(regionId);
             long dayMillis = 24L * 60 * 60 * 1_000;
             boolean owner = region != null && region.owner().equals(player.getUUID());
-            if (!owner || (region.type() == Region.Type.PROPERTY
+            if (!owner || (region.type() != Region.Type.CITY
                     && (region.tenant() != null || region.rollingBack()))
                     || valueA < 0 || valueA > 365
                     || (valueA != 0 && valueA < 1)
@@ -843,7 +843,7 @@ public final class RegionNetwork {
         private void setRentPrice(ServerPlayer player) {
             RegionData data = RegionData.get(player.serverLevel());
             Region property = data.region(regionId);
-            if (property == null || property.type() != Region.Type.PROPERTY
+            if (property == null || property.type() == Region.Type.CITY
                     || !property.owner().equals(player.getUUID())
                     || property.tenant() != null || property.rollingBack()
                     || !property.setRentPriceCents(valueA)) {
@@ -874,7 +874,7 @@ public final class RegionNetwork {
         private void setKeepRenovation(ServerPlayer player) {
             RegionData data = RegionData.get(player.serverLevel());
             Region property = data.region(regionId);
-            if (property == null || property.type() != Region.Type.PROPERTY
+            if (property == null || property.type() == Region.Type.CITY
                     || !property.owner().equals(player.getUUID())
                     || flagValue > 1 || !property.setKeepRenovation(flagValue == 1)) {
                 player.sendSystemMessage(Component.translatable(
@@ -889,7 +889,7 @@ public final class RegionNetwork {
         private void setTenantBuildAllowed(ServerPlayer player) {
             RegionData data = RegionData.get(player.serverLevel());
             Region property = data.region(regionId);
-            if (property == null || property.type() != Region.Type.PROPERTY
+            if (property == null || property.type() == Region.Type.CITY
                     || !property.owner().equals(player.getUUID())
                     || property.tenant() != null || property.rollingBack()
                     || flagValue > 1 || !property.setTenantBuildAllowed(flagValue == 1)) {
@@ -1099,7 +1099,7 @@ public final class RegionNetwork {
 
             switch (operation) {
                 case SET_OWNER -> {
-                    if (region.type() != Region.Type.PROPERTY) {
+                    if (region.type() == Region.Type.CITY) {
                         player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.owner_property_only"));
                         return;
                     }

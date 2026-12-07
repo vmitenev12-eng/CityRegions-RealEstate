@@ -46,7 +46,7 @@ public final class RentalService {
     ) {
         RegionData data = RegionData.get(owner.serverLevel());
         Region property = data.region(propertyId);
-        if (property == null || property.type() != Region.Type.PROPERTY
+        if (property == null || property.type() == Region.Type.CITY
                 || !property.owner().equals(owner.getUUID())
                 || !property.rentalApplicants().contains(applicantId)
                 || property.tenant() != null || property.rollingBack()) {
@@ -112,7 +112,7 @@ public final class RentalService {
         RegionData data = RegionData.get(level);
         long now = System.currentTimeMillis();
         for (Region property : data.regions()) {
-            if (property.type() != Region.Type.PROPERTY || property.tenant() == null
+            if (property.type() == Region.Type.CITY || property.tenant() == null
                     || property.rollingBack()) {
                 continue;
             }

@@ -38,11 +38,7 @@ public final class TradeSignItem extends SignItem {
             return true;
         }
         RegionData data = RegionData.get(serverLevel);
-        Region property = data.findAt(
-                pos,
-                serverLevel.dimension().location().toString(),
-                Region.Type.PROPERTY
-        );
+        Region property = data.unitAt(pos, serverLevel.dimension().location().toString());
         if (property != null && player instanceof ServerPlayer serverPlayer) {
             if (!property.addTradeSign(pos)) {
                 serverPlayer.sendSystemMessage(Component.translatable(

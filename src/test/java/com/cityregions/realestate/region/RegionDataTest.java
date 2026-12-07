@@ -696,4 +696,85 @@ class RegionDataTest {
         assertEquals(buyer, property.owner());
         assertNull(property.flag(Region.Flag.BUILD));
     }
+
+    private static final String DIM = "minecraft:overworld";
+
+    private RegionData cityWithHouse(UUID mayor, UUID houseOwner) {
+        RegionData data = new RegionData();
+        Cuboid all = new Cuboid(0, 0, 0, 100, 100, 100);
+        assertEquals(RegionData.RegisterStatus.OK, data.register(RegionKind.CITY, "c", DIM, all, all,
+                "", "", mayor, true).status());
+        Region house = data.register(RegionKind.HOUSE, "", DIM, new Cuboid(0, 0, 0, 40, 40, 40), all,
+                "Ул", "1", mayor, true).region();
+        assertNotNull(house);
+        house.setOwner(houseOwner);
+        return data;
+    }
+
+    @Test
+    void ownerDividesOwnHouseIntoEntrancePremisesAndRoomButStrangerCannot() {
+        UUID mayor = UUID.randomUUID();
+        UUID owner = UUID.randomUUID();
+        UUID stranger = UUID.randomUUID();
+        RegionData data = cityWithHouse(mayor, owner);
+        Cuboid entranceZone = new Cuboid(0, 0, 0, 20, 40, 40);
+
+        assertEquals(RegionData.RegisterStatus.NOT_ALLOWED, data.register(RegionKind.ENTRANCE, "", DIM,
+                entranceZone, entranceZone, "", "1", stranger, false).status());
+        assertEquals(RegionData.RegisterStatus.NOT_ALLOWED, data.register(RegionKind.HOUSE, "", DIM,
+                entranceZone, entranceZone, "Ул", "2", owner, false).status());
+        Region entrance = data.register(RegionKind.ENTRANCE, "", DIM, entranceZone, entranceZone,
+                "", "1", owner, false).region();
+        assertNotNull(entrance);
+        assertEquals(owner, entrance.owner());
+        Cuboid flat = new Cuboid(0, 0, 0, 10, 10, 10);
+        Region premises = data.register(RegionKind.PREMISES, "", DIM, flat, flat, "", "5", owner, false).region();
+        assertNotNull(premises);
+        assertEquals(RegionKind.PREMISES, data.kindOf(premises));
+        assertTrue(premises == data.unitAt(new BlockPos(2, 2, 2), DIM));
+        assertTrue(data.isOwnRoom(premises, owner));
+    }
+
+    @Test
+    void leasedHouseBlocksDivisionAndTenantRightsReachUnsoldChildren() {
+        UUID mayor = UUID.randomUUID();
+        UUID owner = UUID.randomUUID();
+        UUID tenant = UUID.randomUUID();
+        RegionData data = cityWithHouse(mayor, owner);
+        Cuboid entranceZone = new Cuboid(0, 0, 0, 20, 40, 40);
+        Region entrance = data.register(RegionKind.ENTRANCE, "", DIM, entranceZone, entranceZone,
+                "", "1", owner, false).region();
+        Region house = data.parentOf(entrance);
+
+        assertTrue(data.isFreeForDeal(house));
+        assertTrue(data.isFreeForDeal(entrance));
+        assertTrue(house.setRentPriceCents(1000));
+        assertTrue(house.startRental(tenant, System.currentTimeMillis() + 86_400_000L, 86_400_000L));
+
+        assertFalse(data.isFreeForDeal(entrance));
+        assertTrue(house == data.effectivePropertyAt(new BlockPos(2, 2, 2), DIM));
+        assertEquals(RegionData.RegisterStatus.PARENT_BUSY, data.register(RegionKind.PREMISES, "", DIM,
+                new Cuboid(0, 0, 0, 5, 5, 5), entranceZone, "", "9", owner, false).status());
+    }
+
+    @Test
+    void houseSaleMovesOnlyUnitsTheSellerStillHolds() {
+        UUID mayor = UUID.randomUUID();
+        UUID seller = UUID.randomUUID();
+        UUID buyer = UUID.randomUUID();
+        UUID neighbour = UUID.randomUUID();
+        RegionData data = cityWithHouse(mayor, seller);
+        Cuboid a = new Cuboid(0, 0, 0, 20, 40, 40);
+        Cuboid b = new Cuboid(21, 0, 0, 40, 40, 40);
+        Region first = data.register(RegionKind.ENTRANCE, "", DIM, a, a, "", "1", seller, false).region();
+        Region second = data.register(RegionKind.ENTRANCE, "", DIM, b, b, "", "2", seller, false).region();
+        second.transferOwnershipFromSale(neighbour);
+        Region house = data.parentOf(first);
+
+        data.transferRooms(house, seller, buyer);
+
+        assertEquals(buyer, first.owner());
+        assertEquals(neighbour, second.owner());
+        assertTrue(data.changeOwner(house, buyer));
+    }
 }

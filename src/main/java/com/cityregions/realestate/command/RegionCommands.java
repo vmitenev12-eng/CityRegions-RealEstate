@@ -294,8 +294,8 @@ public final class RegionCommands {
 
     public static boolean ownsPremises(ServerPlayer player) {
         RegionData data = RegionData.get(player.serverLevel());
-        return data.regions().stream().anyMatch(region -> region.type() == Region.Type.PROPERTY
-                && !data.isRoom(region) && region.owner().equals(player.getUUID()));
+        return data.regions().stream().anyMatch(region -> region.type() != Region.Type.CITY
+                && region.owner().equals(player.getUUID()));
     }
 
     public static boolean giveRoomMarker(ServerPlayer player) {
@@ -412,7 +412,7 @@ public final class RegionCommands {
         ServerPlayer player = source.getPlayerOrException();
         RegionData data = RegionData.get(player.serverLevel());
         Region region = data.region(id);
-        if (region == null || region.type() != Region.Type.PROPERTY || profiles.size() != 1) {
+        if (region == null || region.type() == Region.Type.CITY || profiles.size() != 1) {
             source.sendFailure(Component.literal("Укажите один существующий регион недвижимости и одного игрока."));
             return 0;
         }

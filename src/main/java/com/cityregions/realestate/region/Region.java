@@ -41,7 +41,33 @@ public final class Region {
         CONTAINERS,
         USE_BEDS,
         PVP,
-        HARM_PASSIVE
+        HARM_PASSIVE,
+        /** Doors, trapdoors and fence gates. */
+        DOORS,
+        /** Buttons and levers. */
+        SWITCHES,
+        /** Entering the territory at all. */
+        ENTER,
+        /** Fire started by players. */
+        FIRE,
+        /** Explosions may damage blocks and entities. */
+        EXPLOSIONS,
+        /** Pistons, dispensers, droppers, observers and TNT. */
+        MACHINES,
+        /** Water and lava placed by players. */
+        FLUIDS,
+        /** Harvesting, planting and trampling crops. */
+        FARMING,
+        /** Feeding, breeding, milking, shearing and riding animals. */
+        ANIMALS,
+        /** Entering boats, minecarts and other vehicles. */
+        VEHICLES,
+        /** Natural spawning of hostile mobs. */
+        SPAWN_MOBS,
+        /** Picking up items lying on the ground. */
+        ITEM_PICKUP,
+        /** Editing signs, item frames and armor stands. */
+        DECORATIONS
     }
 
     private final String id;
@@ -299,7 +325,7 @@ public final class Region {
     }
 
     public boolean setRentPriceCents(long rentPriceCents) {
-        if (type != Type.PROPERTY || rentPriceCents < 0 || rentPriceCents > 1_000_000_000_000L) {
+        if (type == Type.CITY || rentPriceCents < 0 || rentPriceCents > 1_000_000_000_000L) {
             return false;
         }
         this.rentPriceCents = rentPriceCents;
@@ -319,7 +345,7 @@ public final class Region {
     }
 
     public boolean setMarketplaceRentListed(boolean listed, long nowMillis) {
-        if (type != Type.PROPERTY || (listed && (rentPriceCents <= 0 || tenant != null || rollingBack
+        if (type == Type.CITY || (listed && (rentPriceCents <= 0 || tenant != null || rollingBack
                 || nowMillis <= 0))) {
             return false;
         }
@@ -334,7 +360,7 @@ public final class Region {
     }
 
     public boolean setKeepRenovation(boolean keepRenovation) {
-        if (type != Type.PROPERTY) {
+        if (type == Type.CITY) {
             return false;
         }
         this.keepRenovation = keepRenovation;
@@ -347,7 +373,7 @@ public final class Region {
 
     /** A rent offer made by a trade sign: price set, free, and at least one sign on the premises. */
     public boolean directRentAvailable() {
-        return type == Type.PROPERTY && rentPriceCents > 0 && tenant == null && !rollingBack
+        return type != Type.CITY && rentPriceCents > 0 && tenant == null && !rollingBack
                 && !tradeSignPositions.isEmpty();
     }
 
@@ -356,7 +382,7 @@ public final class Region {
     }
 
     public boolean setTenantBuildAllowed(boolean tenantBuildAllowed) {
-        if (type != Type.PROPERTY) {
+        if (type == Type.CITY) {
             return false;
         }
         this.tenantBuildAllowed = tenantBuildAllowed;
@@ -453,7 +479,7 @@ public final class Region {
             long auctionStepMillis
     ) {
         long maxAuctionStep = 14L * 24 * 60 * 60 * 1_000;
-        if (type != Type.PROPERTY || (!local && !marketplace && !auction) || priceCents <= 0
+        if (type == Type.CITY || (!local && !marketplace && !auction) || priceCents <= 0
                 || priceCents > 1_000_000_000_000L || tenant != null || rollingBack || nowMillis <= 0) {
             return false;
         }
@@ -673,7 +699,7 @@ public final class Region {
     }
 
     public boolean applyForRental(UUID player) {
-        if (type != Type.PROPERTY || tenant != null || owner.equals(player)
+        if (type == Type.CITY || tenant != null || owner.equals(player)
                 || rentalApplicants.size() >= 1_000) {
             return false;
         }
@@ -685,7 +711,7 @@ public final class Region {
     }
 
     public boolean startRental(UUID player, long firstPaymentAt, long rentalPeriodMillis) {
-        if (type != Type.PROPERTY || tenant != null || owner.equals(player)
+        if (type == Type.CITY || tenant != null || owner.equals(player)
                 || firstPaymentAt <= 0 || rentalPeriodMillis <= 0) {
             return false;
         }
@@ -742,7 +768,7 @@ public final class Region {
     }
 
     public boolean addTradeSign(BlockPos pos) {
-        return type == Type.PROPERTY && (tradeSignPositions.contains(pos)
+        return type != Type.CITY && (tradeSignPositions.contains(pos)
                 || tradeSignPositions.size() < MAX_TRADE_SIGNS && tradeSignPositions.add(pos.immutable()));
     }
 
