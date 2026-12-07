@@ -439,10 +439,10 @@ public final class RegionEvents {
     @SubscribeEvent
     public void onMobSpawnCheck(net.minecraftforge.event.entity.living.MobSpawnEvent.PositionCheck event) {
         if (event.getSpawnType() != net.minecraft.world.entity.MobSpawnType.NATURAL
-                || !(event.getEntity() instanceof net.minecraft.world.entity.monster.Enemy)
-                || !(event.getLevel().getLevel() instanceof net.minecraft.server.level.ServerLevel level)) {
+                || !(event.getEntity() instanceof net.minecraft.world.entity.monster.Enemy)) {
             return;
         }
+        net.minecraft.server.level.ServerLevel level = event.getLevel().getLevel();
         RegionData data = RegionData.get(level);
         String dimension = level.dimension().location().toString();
         BlockPos pos = BlockPos.containing(event.getX(), event.getY(), event.getZ());
