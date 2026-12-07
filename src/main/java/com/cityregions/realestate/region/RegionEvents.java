@@ -13,7 +13,6 @@ import net.minecraft.tags.BlockTags;
 import net.minecraft.world.Container;
 import net.minecraft.world.item.BucketItem;
 import net.minecraft.world.item.Items;
-import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.material.Fluids;
@@ -27,6 +26,8 @@ import net.minecraftforge.event.level.ExplosionEvent;
 import net.minecraftforge.event.level.PistonEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.common.util.BlockSnapshot;
+import net.minecraftforge.registries.ForgeRegistries;
+import net.minecraft.tags.DamageTypeTags;
 
 import java.util.HashMap;
 import java.util.List;
@@ -40,6 +41,7 @@ public final class RegionEvents {
     public void onPlayerLogout(PlayerEvent.PlayerLoggedOutEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
             playerCities.remove(player.getUUID());
+            RegionNetwork.forgetPlayer(player.getUUID());
             RegionData.get(player.serverLevel()).clearSelection(player.getUUID());
         }
     }
@@ -49,7 +51,9 @@ public final class RegionEvents {
         if (!(event.getPlayer() instanceof ServerPlayer player)) {
             return;
         }
-        if (!allowed(player, event.getPos(), Region.Flag.BUILD)
+        boolean cropBreak = isCrop(event.getState().getBlock())
+                && allowed(player, event.getPos(), Region.Flag.FARMING);
+        if (!allowed(player, event.getPos(), Region.Flag.BUILD) && !cropBreak
                 && !LittleTilesRegionBridge.mayBypassBuild(player, event.getPos())) {
             event.setCanceled(true);
             deny(player);
@@ -60,11 +64,7 @@ public final class RegionEvents {
                 instanceof net.minecraft.world.level.block.entity.SignBlockEntity sign
                 && TradeSignItem.isTradeSign(sign)) {
             RegionData data = RegionData.get(level);
-            Region property = data.findAt(
-                    event.getPos(),
-                    level.dimension().location().toString(),
-                    Region.Type.PROPERTY
-            );
+            Region property = data.unitAt(event.getPos(), level.dimension().location().toString());
             if (property != null && property.removeTradeSign(event.getPos())) {
                 data.setDirty();
             }
@@ -79,7 +79,7 @@ public final class RegionEvents {
         RegionData data = RegionData.get(player.serverLevel());
         String dimension = player.level().dimension().location().toString();
         if (isBoundaryAffectingBlock(event.getPlacedBlock().getBlock())
-                && data.findAt(event.getPos(), dimension, Region.Type.PROPERTY) != null) {
+                && lockedUnit(data, event.getPos(), dimension, boundaryFlag(event.getPlacedBlock().getBlock()))) {
             event.setCanceled(true);
             deny(player);
             return;
@@ -87,7 +87,8 @@ public final class RegionEvents {
         if (event instanceof BlockEvent.EntityMultiPlaceEvent multiPlaceEvent) {
             for (BlockSnapshot snapshot : multiPlaceEvent.getReplacedBlockSnapshots()) {
                 if (isBoundaryAffectingBlock(snapshot.getCurrentBlock().getBlock())
-                        && data.findAt(snapshot.getPos(), dimension, Region.Type.PROPERTY) != null) {
+                        && lockedUnit(data, snapshot.getPos(), dimension,
+                        boundaryFlag(snapshot.getCurrentBlock().getBlock()))) {
                     event.setCanceled(true);
                     deny(player);
                     return;
@@ -101,6 +102,8 @@ public final class RegionEvents {
             }
         }
         if (!allowed(player, event.getPos(), Region.Flag.BUILD)
+                && !(isCrop(event.getPlacedBlock().getBlock())
+                && allowed(player, event.getPos(), Region.Flag.FARMING))
                 && !LittleTilesRegionBridge.mayBypassBuild(player, event.getPos())) {
             event.setCanceled(true);
             deny(player);
@@ -114,8 +117,8 @@ public final class RegionEvents {
         }
         RegionData data = RegionData.get(level);
         String dimension = level.dimension().location().toString();
-        if (data.findAt(event.getPos(), dimension, Region.Type.PROPERTY) != null
-                || data.findAt(event.getFaceOffsetPos(), dimension, Region.Type.PROPERTY) != null) {
+        if (lockedUnit(data, event.getPos(), dimension, Region.Flag.MACHINES)
+                || lockedUnit(data, event.getFaceOffsetPos(), dimension, Region.Flag.MACHINES)) {
             event.setCanceled(true);
             return;
         }
@@ -125,10 +128,10 @@ public final class RegionEvents {
         }
         net.minecraft.core.Direction pushDirection = structure.getPushDirection();
         boolean affectsProperty = structure.getToPush().stream().anyMatch(pos ->
-                data.findAt(pos, dimension, Region.Type.PROPERTY) != null
-                        || data.findAt(pos.relative(pushDirection), dimension, Region.Type.PROPERTY) != null
+                lockedUnit(data, pos, dimension, Region.Flag.MACHINES)
+                        || lockedUnit(data, pos.relative(pushDirection), dimension, Region.Flag.MACHINES)
         ) || structure.getToDestroy().stream().anyMatch(pos ->
-                data.findAt(pos, dimension, Region.Type.PROPERTY) != null
+                lockedUnit(data, pos, dimension, Region.Flag.MACHINES)
         );
         if (affectsProperty) {
             event.setCanceled(true);
@@ -142,11 +145,8 @@ public final class RegionEvents {
         }
         net.minecraft.world.phys.Vec3 position = event.getExplosion().getPosition();
         BlockPos origin = BlockPos.containing(position.x, position.y, position.z);
-        if (RegionData.get(level).findAt(
-                origin,
-                level.dimension().location().toString(),
-                Region.Type.PROPERTY
-        ) != null) {
+        if (lockedUnit(RegionData.get(level), origin, level.dimension().location().toString(),
+                Region.Flag.EXPLOSIONS)) {
             event.setCanceled(true);
         }
     }
@@ -159,10 +159,12 @@ public final class RegionEvents {
         RegionData data = RegionData.get(level);
         String dimension = level.dimension().location().toString();
         event.getAffectedBlocks().removeIf(pos ->
-                data.findAt(pos, dimension, Region.Type.PROPERTY) != null
+                lockedUnit(data, pos, dimension, Region.Flag.EXPLOSIONS)
+                        || cityBlocksBuilding(data, pos, dimension)
+                        && !envOpen(data, pos, dimension, Region.Flag.EXPLOSIONS)
         );
         event.getAffectedEntities().removeIf(entity ->
-                data.findAt(entity.blockPosition(), dimension, Region.Type.PROPERTY) != null
+                lockedUnit(data, entity.blockPosition(), dimension, Region.Flag.EXPLOSIONS)
         );
     }
 
@@ -181,7 +183,7 @@ public final class RegionEvents {
         String dimension = player.level().dimension().location().toString();
         net.minecraft.world.level.block.entity.BlockEntity clickedBlockEntity =
                 event.getLevel().getBlockEntity(target);
-        Region clickedProperty = data.findAt(target, dimension, Region.Type.PROPERTY);
+        Region clickedProperty = data.unitAt(target, dimension);
         if (clickedBlockEntity instanceof net.minecraft.world.level.block.entity.SignBlockEntity sign
                 && TradeSignItem.isTradeSign(sign)) {
             TradeSignItem.updateSummary(sign, clickedProperty, data);
@@ -210,22 +212,123 @@ public final class RegionEvents {
         boolean placingFluid = heldItem.getItem() instanceof BucketItem bucket
                 && bucket.getFluid() != Fluids.EMPTY;
         boolean startingFire = heldItem.is(Items.FLINT_AND_STEEL) || heldItem.is(Items.FIRE_CHARGE);
+        Region.Flag hazard = placingFluid ? Region.Flag.FLUIDS : Region.Flag.FIRE;
         if ((placingFluid || startingFire)
-                && (data.findAt(target, dimension, Region.Type.PROPERTY) != null
-                || data.findAt(placement, dimension, Region.Type.PROPERTY) != null)) {
+                && (lockedUnit(data, target, dimension, hazard)
+                || lockedUnit(data, placement, dimension, hazard))) {
             cancel(event);
             deny(player);
             return;
         }
-        Region.Flag flag = event.getLevel().getBlockEntity(event.getPos()) instanceof Container
+        net.minecraft.resources.ResourceLocation heldKey =
+                net.minecraftforge.registries.ForgeRegistries.ITEMS.getKey(heldItem.getItem());
+        // LittleTiles placement and edits arrive as their own actions and are judged box by box in
+        // LittleTilesRegionBridge, so only the vanilla placement veto is skipped for its items.
+        boolean littleTilesItem = heldKey != null && heldKey.getNamespace().equals("littletiles");
+        boolean planting = heldItem.getItem() instanceof net.minecraft.world.item.BlockItem crop
+                && isCrop(crop.getBlock())
+                || heldItem.getItem() instanceof net.minecraft.world.item.HoeItem
+                || heldItem.getItem() instanceof net.minecraft.world.item.BoneMealItem;
+        if (!littleTilesItem
+                && (heldItem.getItem() instanceof net.minecraft.world.item.BlockItem || altersWorld(heldItem))
+                && (!(allowed(player, placement, Region.Flag.BUILD)
+                || planting && allowed(player, placement, Region.Flag.FARMING))
+                || actsOnClickedBlock(heldItem) && !(allowed(player, target, Region.Flag.BUILD)
+                || planting && allowed(player, target, Region.Flag.FARMING)))
+                && !LittleTilesRegionBridge.mayBypassBuild(player, placement)) {
+            // Stop the use itself so the item is not consumed or shown as a ghost block;
+            // using the clicked block (door, button, ...) is still judged by its own flag below.
+            event.setUseItem(net.minecraftforge.eventbus.api.Event.Result.DENY);
+            deny(player);
+        }
+        net.minecraft.world.level.block.state.BlockState clickedState = event.getLevel().getBlockState(target);
+        Region.Flag flag = isPublicTerminal(clickedState)
+                ? Region.Flag.INTERACT
+                : clickedBlockEntity instanceof net.minecraft.world.level.block.entity.SignBlockEntity
+                || changedByUse(clickedState)
+                ? Region.Flag.BUILD
+                : clickedBlockEntity instanceof Container || holdsItems(clickedState)
                 ? Region.Flag.CONTAINERS
-                : event.getLevel().getBlockState(event.getPos()).is(BlockTags.BEDS)
+                : clickedState.is(BlockTags.BEDS)
                 ? Region.Flag.USE_BEDS
                 : Region.Flag.INTERACT;
-        if (!allowed(player, event.getPos(), flag)) {
+        boolean permitted = allowed(player, target, flag);
+        if (!permitted && flag == Region.Flag.BUILD
+                && clickedBlockEntity instanceof net.minecraft.world.level.block.entity.SignBlockEntity) {
+            permitted = allowed(player, target, Region.Flag.DECORATIONS);
+        }
+        if (!permitted && flag == Region.Flag.BUILD && isCrop(clickedState.getBlock())) {
+            permitted = allowed(player, target, Region.Flag.FARMING);
+        }
+        Region.Flag door = flag == Region.Flag.INTERACT ? doorFlag(clickedState) : null;
+        if (permitted && door != null) {
+            permitted = allowed(player, target, door);
+        }
+        if (!permitted) {
             cancel(event);
             deny(player);
         }
+    }
+
+    /** Items that change the world without being blocks: buckets, fire, spawn eggs, hanging items, tools. */
+    static boolean altersWorld(net.minecraft.world.item.ItemStack stack) {
+        net.minecraft.world.item.Item item = stack.getItem();
+        return item instanceof BucketItem
+                || stack.is(Items.FLINT_AND_STEEL) || stack.is(Items.FIRE_CHARGE)
+                || item instanceof net.minecraft.world.item.SpawnEggItem
+                || item instanceof net.minecraft.world.item.HangingEntityItem
+                || item instanceof net.minecraft.world.item.ArmorStandItem
+                || item instanceof net.minecraft.world.item.BoatItem
+                || item instanceof net.minecraft.world.item.MinecartItem
+                || item instanceof net.minecraft.world.item.EndCrystalItem
+                || item instanceof net.minecraft.world.item.HoeItem
+                || item instanceof net.minecraft.world.item.AxeItem
+                || item instanceof net.minecraft.world.item.ShovelItem
+                || item instanceof net.minecraft.world.item.ShearsItem
+                || item instanceof net.minecraft.world.item.BoneMealItem;
+    }
+
+    /** Tools, fire and buckets change the block that was clicked, not only the space next to it. */
+    private static boolean actsOnClickedBlock(net.minecraft.world.item.ItemStack stack) {
+        net.minecraft.world.item.Item item = stack.getItem();
+        return item instanceof BucketItem
+                || stack.is(Items.FLINT_AND_STEEL) || stack.is(Items.FIRE_CHARGE)
+                || item instanceof net.minecraft.world.item.HoeItem
+                || item instanceof net.minecraft.world.item.AxeItem
+                || item instanceof net.minecraft.world.item.ShovelItem
+                || item instanceof net.minecraft.world.item.ShearsItem
+                || item instanceof net.minecraft.world.item.BoneMealItem;
+    }
+
+    /** Blocks whose right-click changes them (not only opens something), so it counts as building. */
+    private static boolean changedByUse(net.minecraft.world.level.block.state.BlockState state) {
+        net.minecraft.world.level.block.Block block = state.getBlock();
+        return block instanceof net.minecraft.world.level.block.FlowerPotBlock
+                || block instanceof net.minecraft.world.level.block.AbstractCauldronBlock
+                || block instanceof net.minecraft.world.level.block.JukeboxBlock
+                || block instanceof net.minecraft.world.level.block.ComposterBlock
+                || block instanceof net.minecraft.world.level.block.CandleBlock
+                || block instanceof net.minecraft.world.level.block.CandleCakeBlock
+                || block instanceof net.minecraft.world.level.block.CakeBlock
+                || block instanceof net.minecraft.world.level.block.NoteBlock
+                || block instanceof net.minecraft.world.level.block.CampfireBlock
+                || block instanceof net.minecraft.world.level.block.RespawnAnchorBlock
+                || block instanceof net.minecraft.world.level.block.SweetBerryBushBlock
+                || block instanceof net.minecraft.world.level.block.BeehiveBlock;
+    }
+
+    /** Storage-like blocks whose contents are not exposed as a plain {@link Container}. */
+    private static boolean holdsItems(net.minecraft.world.level.block.state.BlockState state) {
+        net.minecraft.world.level.block.Block block = state.getBlock();
+        return block instanceof net.minecraft.world.level.block.LecternBlock
+                || block instanceof net.minecraft.world.level.block.ChiseledBookShelfBlock
+                || block instanceof net.minecraft.world.level.block.DecoratedPotBlock;
+    }
+
+    /** City territory is closed to building by default, so mobs and explosions must not change it either. */
+    static boolean cityBlocksBuilding(RegionData data, BlockPos pos, String dimension) {
+        Region city = data.findAt(pos, dimension, Region.Type.CITY);
+        return city != null && !Boolean.TRUE.equals(city.flag(Region.Flag.BUILD));
     }
 
     @SubscribeEvent
@@ -245,12 +348,38 @@ public final class RegionEvents {
 
     @SubscribeEvent
     public void onAttack(LivingAttackEvent event) {
+        if (isPtm2Npc(event.getEntity())
+                && event.getEntity().level() instanceof net.minecraft.server.level.ServerLevel npcLevel
+                && !event.getSource().is(DamageTypeTags.BYPASSES_INVULNERABILITY)) {
+            if (event.getSource().getEntity() instanceof ServerPlayer attacker) {
+                if (!allowed(attacker, event.getEntity().blockPosition(), Region.Flag.HARM_PASSIVE)) {
+                    event.setCanceled(true);
+                    deny(attacker);
+                }
+            } else if (npcProtectedAt(RegionData.get(npcLevel), event.getEntity())) {
+                event.setCanceled(true);
+            }
+            return;
+        }
         if (!(event.getSource().getEntity() instanceof ServerPlayer player)) {
+            return;
+        }
+        if (event.getEntity() instanceof net.minecraft.world.entity.animal.Animal) {
+            BlockPos at = event.getEntity().blockPosition();
+            boolean ok = allowed(player, at, Region.Flag.ANIMALS)
+                    || allowed(player, at, Region.Flag.HARM_PASSIVE)
+                    && !explicitlyDenied(player, at, Region.Flag.ANIMALS);
+            if (!ok) {
+                event.setCanceled(true);
+                deny(player);
+            }
             return;
         }
         Region.Flag flag = event.getEntity() instanceof Player
                 ? Region.Flag.PVP
-                : event.getEntity() instanceof Animal
+                : event.getEntity() instanceof net.minecraft.world.entity.decoration.ArmorStand
+                ? Region.Flag.BUILD
+                : !(event.getEntity() instanceof net.minecraft.world.entity.monster.Enemy)
                 ? Region.Flag.HARM_PASSIVE
                 : null;
         if (flag != null && !allowed(player, event.getEntity().blockPosition(), flag)) {
@@ -266,6 +395,7 @@ public final class RegionEvents {
         }
         RegionData data = RegionData.get(player.serverLevel());
         updateCityPresence(player, data);
+        enforceEntry(player);
         if (player.tickCount % 10 == 0
                 && (PermissionLevels.canManageRegions(player.createCommandSourceStack())
                 || player.isHolding(ModItems.ROOM_MARKER.get()))) {
@@ -273,6 +403,57 @@ public final class RegionEvents {
             if (selection != null) {
                 showSelection(player, selection);
             }
+        }
+    }
+
+    private final Map<UUID, Vec3> lastOpenPosition = new HashMap<>();
+    private final Map<UUID, String> lastOpenDimension = new HashMap<>();
+
+    /** Units whose owner closed {@link Region.Flag#ENTER} push strangers back to where they were allowed. */
+    private void enforceEntry(ServerPlayer player) {
+        if (player.tickCount % 4 != 0 || player.isPassenger() || PermissionLevels.effectiveLevel(player) >= 3) {
+            return;
+        }
+        String dimension = player.level().dimension().location().toString();
+        if (explicitlyDenied(player, player.blockPosition(), Region.Flag.ENTER)) {
+            Vec3 last = lastOpenPosition.get(player.getUUID());
+            if (last != null && dimension.equals(lastOpenDimension.get(player.getUUID()))) {
+                player.teleportTo(last.x, last.y, last.z);
+                player.displayClientMessage(net.minecraft.network.chat.Component.literal(
+                        "Вход сюда закрыт владельцем."), true);
+            }
+            return;
+        }
+        lastOpenPosition.put(player.getUUID(), player.position());
+        lastOpenDimension.put(player.getUUID(), dimension);
+    }
+
+    @SubscribeEvent
+    public void onItemPickup(net.minecraftforge.event.entity.player.EntityItemPickupEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player
+                && explicitlyDenied(player, event.getItem().blockPosition(), Region.Flag.ITEM_PICKUP)) {
+            event.setCanceled(true);
+        }
+    }
+
+    @SubscribeEvent
+    public void onMobSpawnCheck(net.minecraftforge.event.entity.living.MobSpawnEvent.PositionCheck event) {
+        if (event.getSpawnType() != net.minecraft.world.entity.MobSpawnType.NATURAL
+                || !(event.getEntity() instanceof net.minecraft.world.entity.monster.Enemy)) {
+            return;
+        }
+        net.minecraft.server.level.ServerLevel level = event.getLevel().getLevel();
+        RegionData data = RegionData.get(level);
+        String dimension = level.dimension().location().toString();
+        BlockPos pos = BlockPos.containing(event.getX(), event.getY(), event.getZ());
+        Region unit = data.effectivePropertyAt(pos, dimension);
+        Region city = data.findAt(pos, dimension, Region.Type.CITY);
+        Boolean value = unit != null ? unit.flag(Region.Flag.SPAWN_MOBS) : null;
+        if (value == null && city != null) {
+            value = city.flag(Region.Flag.SPAWN_MOBS);
+        }
+        if (Boolean.FALSE.equals(value)) {
+            event.setResult(net.minecraftforge.eventbus.api.Event.Result.DENY);
         }
     }
 
@@ -284,10 +465,46 @@ public final class RegionEvents {
         net.minecraft.server.MinecraftServer server = event.getServer();
         RentalService.tick(server.overworld());
         PropertyTradeService.tick(server.overworld());
+        if (event.getServer().getTickCount() % 600 == 0) {
+            com.cityregions.realestate.photo.PhotoService.tick(server.overworld());
+        }
         RegionData data = RegionData.get(server.overworld());
         for (net.minecraft.server.level.ServerLevel level : server.getAllLevels()) {
             data.processRentalRollbacks(level);
         }
+    }
+
+    /** Terminals of these mods (ATMs, ticket machines, ...) are used like buttons, not like private chests. */
+    private static final java.util.Set<String> PUBLIC_TERMINAL_NAMESPACES = java.util.Set.of("ptm2");
+
+    private static boolean isPublicTerminal(net.minecraft.world.level.block.state.BlockState state) {
+        net.minecraft.resources.ResourceLocation key = ForgeRegistries.BLOCKS.getKey(state.getBlock());
+        return key != null && PUBLIC_TERMINAL_NAMESPACES.contains(key.getNamespace());
+    }
+
+    private static boolean isPtm2Npc(net.minecraft.world.entity.Entity entity) {
+        if (entity instanceof Player) {
+            return false;
+        }
+        net.minecraft.resources.ResourceLocation key = ForgeRegistries.ENTITY_TYPES.getKey(entity.getType());
+        return key != null && PUBLIC_TERMINAL_NAMESPACES.contains(key.getNamespace())
+                && entity instanceof net.minecraft.world.entity.LivingEntity;
+    }
+
+    /** City NPCs are protected from every source except void and /kill unless the territory allows harm. */
+    private static boolean npcProtectedAt(RegionData data, net.minecraft.world.entity.Entity entity) {
+        String dimension = entity.level().dimension().location().toString();
+        BlockPos pos = entity.blockPosition();
+        Region city = data.findAt(pos, dimension, Region.Type.CITY);
+        if (city == null) {
+            return false;
+        }
+        Region property = data.effectivePropertyAt(pos, dimension);
+        Boolean flag = property != null ? property.flag(Region.Flag.HARM_PASSIVE) : null;
+        if (flag == null) {
+            flag = city.flag(Region.Flag.HARM_PASSIVE);
+        }
+        return !Boolean.TRUE.equals(flag);
     }
 
     private static boolean isTradeSign(net.minecraft.world.level.block.entity.SignBlockEntity sign) {
@@ -366,7 +583,11 @@ public final class RegionEvents {
                     pos,
                     player.level().dimension().location().toString()
             );
-            return rental != null && rental.tenantBuildAllowed();
+            if (rental != null) {
+                // Inside leased premises the owner's tenant-build switch decides.
+                return rental.tenantBuildAllowed();
+            }
+            // Outside the lease the usual rules apply (own flat, city territory, ...).
         }
 
         if (property != null && owns(property, player.getUUID())) {
@@ -375,6 +596,15 @@ public final class RegionEvents {
         if (city != null) {
             if (owns(city, player.getUUID())) {
                 return true;
+            }
+            if (property != null) {
+                Boolean unitFlag = property.flag(flag);
+                if (Boolean.FALSE.equals(unitFlag)) {
+                    return false;
+                }
+                if (Boolean.TRUE.equals(unitFlag) && strangerMayBeAllowed(flag)) {
+                    return true;
+                }
             }
             Boolean cityFlag = city.flag(flag);
             return cityFlag != null ? cityFlag : cityDefault(flag);
@@ -393,7 +623,7 @@ public final class RegionEvents {
 
     public static boolean mayModifyBoundaryMicroBlock(ServerPlayer player, BlockPos targetPos, MicroBox box) {
         int level = PermissionLevels.effectiveLevel(player);
-        if (level < 2 || level >= 3 || !box.isSingleSixteenthCube()) {
+        if (level < 2 || level >= 3 || !box.isBoundaryLayer()) {
             return false;
         }
 
@@ -411,7 +641,8 @@ public final class RegionEvents {
         for (net.minecraft.core.Direction side : box.boundaryFaces()) {
             Region property = data.effectivePropertyAt(targetPos.relative(side), dimension);
             if (property == null || property.isBlacklisted(player.getUUID())
-                    || !(property.owner().equals(player.getUUID()) || property.isMember(player.getUUID()))) {
+                    || !(property.owner().equals(player.getUUID()) || property.isMember(player.getUUID())
+                    || player.getUUID().equals(property.tenant()) && property.tenantBuildAllowed())) {
                 continue;
             }
 
@@ -442,17 +673,84 @@ public final class RegionEvents {
                 || block == Blocks.OBSERVER;
     }
 
+    /** Flags that an owner may open to strangers; building, containers, beds and fights stay closed. */
+    private static boolean strangerMayBeAllowed(Region.Flag flag) {
+        return switch (flag) {
+            case INTERACT, DOORS, SWITCHES, FARMING, ANIMALS, VEHICLES, ITEM_PICKUP, DECORATIONS -> true;
+            default -> false;
+        };
+    }
+
+    /** Whether an explicit "off" in the unit (or, outside one, the city) applies to this player. */
+    static boolean explicitlyDenied(ServerPlayer player, BlockPos pos, Region.Flag flag) {
+        if (PermissionLevels.effectiveLevel(player) >= 3) {
+            return false;
+        }
+        RegionData data = RegionData.get(player.serverLevel());
+        String dimension = player.level().dimension().location().toString();
+        Region unit = data.effectivePropertyAt(pos, dimension);
+        Region city = data.findAt(pos, dimension, Region.Type.CITY);
+        Boolean value = unit != null ? unit.flag(flag) : null;
+        if (value == null && city != null && !owns(city, player.getUUID())
+                && (unit == null || !owns(unit, player.getUUID()))) {
+            value = city.flag(flag);
+        }
+        return Boolean.FALSE.equals(value);
+    }
+
+    /** The unit around the position has switched the environment flag on explicitly. */
+    static boolean envOpen(RegionData data, BlockPos pos, String dimension, Region.Flag flag) {
+        Region unit = data.effectivePropertyAt(pos, dimension);
+        return unit != null && Boolean.TRUE.equals(unit.flag(flag));
+    }
+
+    /** Premises are closed to {@code flag} unless their owner opened it. */
+    static boolean lockedUnit(RegionData data, BlockPos pos, String dimension, Region.Flag flag) {
+        return data.findAt(pos, dimension, Region.Type.PROPERTY) != null && !envOpen(data, pos, dimension, flag);
+    }
+
+    static boolean isCrop(net.minecraft.world.level.block.Block block) {
+        return block instanceof net.minecraft.world.level.block.CropBlock
+                || block instanceof net.minecraft.world.level.block.StemBlock
+                || block instanceof net.minecraft.world.level.block.AttachedStemBlock
+                || block instanceof net.minecraft.world.level.block.StemGrownBlock
+                || block instanceof net.minecraft.world.level.block.NetherWartBlock
+                || block instanceof net.minecraft.world.level.block.SweetBerryBushBlock
+                || block instanceof net.minecraft.world.level.block.CocoaBlock
+                || block instanceof net.minecraft.world.level.block.FarmBlock;
+    }
+
+    private static Region.Flag boundaryFlag(net.minecraft.world.level.block.Block block) {
+        return block == Blocks.TNT ? Region.Flag.EXPLOSIONS : Region.Flag.MACHINES;
+    }
+
+    private static Region.Flag doorFlag(net.minecraft.world.level.block.state.BlockState state) {
+        net.minecraft.world.level.block.Block block = state.getBlock();
+        if (block instanceof net.minecraft.world.level.block.DoorBlock
+                || block instanceof net.minecraft.world.level.block.TrapDoorBlock
+                || block instanceof net.minecraft.world.level.block.FenceGateBlock) {
+            return Region.Flag.DOORS;
+        }
+        if (block instanceof net.minecraft.world.level.block.ButtonBlock
+                || block instanceof net.minecraft.world.level.block.LeverBlock) {
+            return Region.Flag.SWITCHES;
+        }
+        return null;
+    }
+
     private static boolean propertyDefault(Region.Flag flag) {
         return switch (flag) {
-            case BUILD, INTERACT, CONTAINERS, USE_BEDS -> true;
-            case PVP, HARM_PASSIVE -> false;
+            case BUILD, INTERACT, CONTAINERS, USE_BEDS, DOORS, SWITCHES, ENTER, FARMING, ANIMALS,
+                    VEHICLES, SPAWN_MOBS, ITEM_PICKUP, DECORATIONS -> true;
+            case PVP, HARM_PASSIVE, FIRE, EXPLOSIONS, MACHINES, FLUIDS -> false;
         };
     }
 
     private static boolean cityDefault(Region.Flag flag) {
         return switch (flag) {
-            case INTERACT -> true;
-            case BUILD, CONTAINERS, USE_BEDS, PVP, HARM_PASSIVE -> false;
+            case INTERACT, DOORS, SWITCHES, ENTER, VEHICLES, SPAWN_MOBS, ITEM_PICKUP -> true;
+            case BUILD, CONTAINERS, USE_BEDS, PVP, HARM_PASSIVE, FIRE, EXPLOSIONS, MACHINES, FLUIDS,
+                    FARMING, ANIMALS, DECORATIONS -> false;
         };
     }
 
@@ -461,8 +759,13 @@ public final class RegionEvents {
         event.setCancellationResult(net.minecraft.world.InteractionResult.FAIL);
     }
 
-    private static void deny(ServerPlayer player) {
+    static void deny(ServerPlayer player) {
+        com.mojang.logging.LogUtils.getLogger().debug("Denied {} in {}", player.getGameProfile().getName(),
+                new Throwable().getStackTrace()[1].getMethodName());
         player.displayClientMessage(net.minecraft.network.chat.Component.literal("У вас нет разрешения в этом регионе."), true);
+        // The client already spent the item it tried to place; resend the inventory so it comes back.
+        player.containerMenu.sendAllDataToRemote();
+        player.inventoryMenu.sendAllDataToRemote();
     }
 
     private static void showSelection(ServerPlayer player, Cuboid box) {

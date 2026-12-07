@@ -15,6 +15,11 @@ public record Cuboid(int minX, int minY, int minZ, int maxX, int maxY, int maxZ)
         );
     }
 
+    /** The same box grown by the given number of blocks to the north, south, west and east. */
+    public Cuboid inflatedHorizontally(int blocks) {
+        return new Cuboid(minX - blocks, minY, minZ - blocks, maxX + blocks, maxY, maxZ + blocks);
+    }
+
     public boolean contains(BlockPos pos) {
         return pos.getX() >= minX && pos.getX() <= maxX
                 && pos.getY() >= minY && pos.getY() <= maxY

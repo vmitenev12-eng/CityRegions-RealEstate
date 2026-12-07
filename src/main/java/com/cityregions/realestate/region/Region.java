@@ -41,7 +41,33 @@ public final class Region {
         CONTAINERS,
         USE_BEDS,
         PVP,
-        HARM_PASSIVE
+        HARM_PASSIVE,
+        /** Doors, trapdoors and fence gates. */
+        DOORS,
+        /** Buttons and levers. */
+        SWITCHES,
+        /** Entering the territory at all. */
+        ENTER,
+        /** Fire started by players. */
+        FIRE,
+        /** Explosions may damage blocks and entities. */
+        EXPLOSIONS,
+        /** Pistons, dispensers, droppers, observers and TNT. */
+        MACHINES,
+        /** Water and lava placed by players. */
+        FLUIDS,
+        /** Harvesting, planting and trampling crops. */
+        FARMING,
+        /** Feeding, breeding, milking, shearing and riding animals. */
+        ANIMALS,
+        /** Entering boats, minecarts and other vehicles. */
+        VEHICLES,
+        /** Natural spawning of hostile mobs. */
+        SPAWN_MOBS,
+        /** Picking up items lying on the ground. */
+        ITEM_PICKUP,
+        /** Editing signs, item frames and armor stands. */
+        DECORATIONS
     }
 
     private final String id;
@@ -77,6 +103,12 @@ public final class Region {
     private boolean rollingBack;
     private boolean snapshotLimitReached;
     private boolean tenantBuildAllowed;
+    private boolean keepRenovation;
+    /** Free text shown on request next to the listing; empty when the owner wrote none. */
+    private String description = "";
+    public static final int MAX_DESCRIPTION_LENGTH = 1000;
+    /** How many listing photos are stored for this unit; the images themselves live on disk. */
+    private int photoCount;
     private boolean marketplaceRentListed;
     private long marketplaceRentExpiresAt;
     private SaleMode saleMode = SaleMode.NONE;
@@ -298,7 +330,7 @@ public final class Region {
     }
 
     public boolean setRentPriceCents(long rentPriceCents) {
-        if (type != Type.PROPERTY || rentPriceCents < 0 || rentPriceCents > 1_000_000_000_000L) {
+        if (type == Type.CITY || rentPriceCents < 0 || rentPriceCents > 1_000_000_000_000L) {
             return false;
         }
         this.rentPriceCents = rentPriceCents;
@@ -318,7 +350,7 @@ public final class Region {
     }
 
     public boolean setMarketplaceRentListed(boolean listed, long nowMillis) {
-        if (type != Type.PROPERTY || (listed && (rentPriceCents <= 0 || tenant != null || rollingBack
+        if (type == Type.CITY || (listed && (rentPriceCents <= 0 || tenant != null || rollingBack
                 || nowMillis <= 0))) {
             return false;
         }
@@ -327,12 +359,76 @@ public final class Region {
         return true;
     }
 
+    /** When true the tenant's changes stay after the lease ends instead of being rolled back. */
+    public boolean keepRenovation() {
+        return keepRenovation;
+    }
+
+    public int photoCount() {
+        return photoCount;
+    }
+
+    public void setPhotoCount(int count) {
+        photoCount = Math.max(0, Math.min(10, count));
+    }
+
+    public String description() {
+        return description;
+    }
+
+    /** Stores the text; returns false (and keeps the old one) when it is longer than the limit. */
+    public boolean setDescription(String text) {
+        String cleaned = sanitizeDescription(text);
+        if (cleaned == null) {
+            return false;
+        }
+        description = cleaned;
+        return true;
+    }
+
+    /** Trims, normalises line breaks and drops control characters; null when over the limit. */
+    public static String sanitizeDescription(String text) {
+        if (text == null) {
+            return "";
+        }
+        StringBuilder builder = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\r') {
+                continue;
+            }
+            if (c == '\n' || c >= ' ' && c != 127 && !Character.isISOControl(c)) {
+                builder.append(c);
+            }
+        }
+        String cleaned = builder.toString().strip();
+        return cleaned.length() > MAX_DESCRIPTION_LENGTH ? null : cleaned;
+    }
+
+    public boolean setKeepRenovation(boolean keepRenovation) {
+        if (type == Type.CITY) {
+            return false;
+        }
+        this.keepRenovation = keepRenovation;
+        return true;
+    }
+
+    public void discardRentalSnapshots() {
+        rentalSnapshots.clear();
+    }
+
+    /** A rent offer made by a trade sign: price set, free, and at least one sign on the premises. */
+    public boolean directRentAvailable() {
+        return type != Type.CITY && rentPriceCents > 0 && tenant == null && !rollingBack
+                && !tradeSignPositions.isEmpty();
+    }
+
     public boolean tenantBuildAllowed() {
         return tenantBuildAllowed;
     }
 
     public boolean setTenantBuildAllowed(boolean tenantBuildAllowed) {
-        if (type != Type.PROPERTY) {
+        if (type == Type.CITY) {
             return false;
         }
         this.tenantBuildAllowed = tenantBuildAllowed;
@@ -415,6 +511,11 @@ public final class Region {
         );
     }
 
+    /**
+     * Adds sale channels. Direct and marketplace listings share one price and can be combined or added
+     * one after another; an auction is exclusive: it can only start with no other listing and nothing
+     * else can be added while it runs.
+     */
     public boolean configureSaleListings(
             boolean local,
             boolean marketplace,
@@ -424,44 +525,87 @@ public final class Region {
             long auctionStepMillis
     ) {
         long maxAuctionStep = 14L * 24 * 60 * 60 * 1_000;
-        if (type != Type.PROPERTY || (!local && !marketplace && !auction) || priceCents <= 0
-                || priceCents > 1_000_000_000_000L || tenant != null || rollingBack
-                || saleMode() != SaleMode.NONE || nowMillis <= 0) {
+        if (type == Type.CITY || (!local && !marketplace && !auction) || priceCents <= 0
+                || priceCents > 1_000_000_000_000L || tenant != null || rollingBack || nowMillis <= 0) {
             return false;
         }
-        if (auction
-                && auctionStepMillis != 3L * 24 * 60 * 60 * 1_000
-                && auctionStepMillis != 7L * 24 * 60 * 60 * 1_000
-                && auctionStepMillis != maxAuctionStep) {
+        if (auction) {
+            if (local || marketplace || saleMode() != SaleMode.NONE
+                    || auctionStepMillis != 3L * 24 * 60 * 60 * 1_000
+                    && auctionStepMillis != 7L * 24 * 60 * 60 * 1_000
+                    && auctionStepMillis != maxAuctionStep) {
+                return false;
+            }
+            auctionListed = true;
+            auctionStartingPriceCents = priceCents;
+            salePriceCents = priceCents;
+            saleListedAt = nowMillis;
+            this.auctionStepMillis = auctionStepMillis;
+            auctionExpiresAt = nowMillis + auctionStepMillis;
+            auctionBidder = null;
+            saleMode = saleMode();
+            return true;
+        }
+        if (auctionListed || auctionStepMillis != 0
+                || local && localSaleListed || marketplace && marketSaleListed) {
             return false;
         }
-        if (!auction && auctionStepMillis != 0) {
-            return false;
+        if (saleMode() == SaleMode.NONE) {
+            saleListedAt = nowMillis;
         }
-        localSaleListed = local;
-        marketSaleListed = marketplace;
-        auctionListed = auction;
-        directSalePriceCents = local || marketplace ? priceCents : 0;
-        auctionStartingPriceCents = auction ? priceCents : 0;
-        salePriceCents = auction ? priceCents : 0;
-        saleListedAt = nowMillis;
-        this.auctionStepMillis = auction ? auctionStepMillis : 0;
-        marketSaleExpiresAt = marketplace ? nowMillis + 14L * 24 * 60 * 60 * 1_000 : 0;
-        auctionExpiresAt = auction ? Math.min(nowMillis + auctionStepMillis, nowMillis + maxAuctionStep) : 0;
-        auctionBidder = null;
+        if (directSalePriceCents <= 0) {
+            directSalePriceCents = priceCents;
+        }
+        if (local) {
+            localSaleListed = true;
+        }
+        if (marketplace) {
+            marketSaleListed = true;
+            marketSaleExpiresAt = nowMillis + 14L * 24 * 60 * 60 * 1_000;
+        }
         saleMode = saleMode();
         return true;
     }
 
+    public void disableLocalSale() {
+        localSaleListed = false;
+        if (!marketSaleListed && !auctionListed) {
+            clearSaleListing();
+        }
+        saleMode = saleMode();
+    }
+
+    public void disableMarketSale() {
+        expireMarketplaceSaleListing();
+    }
+
+    /** Squared distance from a point to the nearest part of this region (0 when inside). */
+    public double distanceSqTo(double x, double y, double z) {
+        double best = Double.MAX_VALUE;
+        for (Cuboid zone : zones) {
+            double dx = Math.max(Math.max(zone.minX() - x, 0), x - (zone.maxX() + 1));
+            double dy = Math.max(Math.max(zone.minY() - y, 0), y - (zone.maxY() + 1));
+            double dz = Math.max(Math.max(zone.minZ() - z, 0), z - (zone.maxZ() + 1));
+            best = Math.min(best, dx * dx + dy * dy + dz * dz);
+        }
+        return best;
+    }
+
+    /**
+     * A bid must beat the standing one (the first bid may equal the starting price). A bid in the last
+     * five minutes extends the lot by thirty minutes.
+     */
     public boolean placeAuctionBid(UUID bidder, long bidCents, long nowMillis) {
-        if (!auctionListed || bidder.equals(owner) || nowMillis >= auctionExpiresAt
+        if (!auctionListed || bidder.equals(owner) || bidder.equals(auctionBidder)
+                || nowMillis >= auctionExpiresAt
                 || (auctionBidder == null ? bidCents < salePriceCents : bidCents <= salePriceCents)) {
             return false;
         }
         salePriceCents = bidCents;
         auctionBidder = bidder;
-        long maxEnd = saleListedAt + 14L * 24 * 60 * 60 * 1_000;
-        auctionExpiresAt = Math.min(nowMillis + auctionStepMillis, maxEnd);
+        if (auctionExpiresAt - nowMillis <= 5L * 60 * 1_000) {
+            auctionExpiresAt += 30L * 60 * 1_000;
+        }
         return true;
     }
 
@@ -507,8 +651,13 @@ public final class Region {
         members.clear();
         blacklist.clear();
         rentalApplicants.clear();
+        // The previous owner's protection flags must not lock the new owner out of their own home.
+        flags.clear();
         clearSaleListing();
         tenantBuildAllowed = false;
+        keepRenovation = false;
+        description = "";
+        photoCount = 0;
         marketplaceRentListed = false;
         marketplaceRentExpiresAt = 0;
     }
@@ -598,7 +747,7 @@ public final class Region {
     }
 
     public boolean applyForRental(UUID player) {
-        if (type != Type.PROPERTY || tenant != null || owner.equals(player)
+        if (type == Type.CITY || tenant != null || owner.equals(player)
                 || rentalApplicants.size() >= 1_000) {
             return false;
         }
@@ -610,7 +759,7 @@ public final class Region {
     }
 
     public boolean startRental(UUID player, long firstPaymentAt, long rentalPeriodMillis) {
-        if (type != Type.PROPERTY || tenant != null || owner.equals(player)
+        if (type == Type.CITY || tenant != null || owner.equals(player)
                 || firstPaymentAt <= 0 || rentalPeriodMillis <= 0) {
             return false;
         }
@@ -662,8 +811,12 @@ public final class Region {
         return Set.copyOf(tradeSignPositions);
     }
 
+    public void clearTradeSigns() {
+        tradeSignPositions.clear();
+    }
+
     public boolean addTradeSign(BlockPos pos) {
-        return type == Type.PROPERTY && (tradeSignPositions.contains(pos)
+        return type != Type.CITY && (tradeSignPositions.contains(pos)
                 || tradeSignPositions.size() < MAX_TRADE_SIGNS && tradeSignPositions.add(pos.immutable()));
     }
 
@@ -757,6 +910,9 @@ public final class Region {
         tag.putBoolean("rollingBack", rollingBack);
         tag.putBoolean("snapshotLimitReached", snapshotLimitReached);
         tag.putBoolean("tenantBuildAllowed", tenantBuildAllowed);
+        tag.putBoolean("keepRenovation", keepRenovation);
+        tag.putString("description", description);
+        tag.putInt("photoCount", photoCount);
         tag.putString("saleMode", saleMode().name());
         tag.putBoolean("localSaleListed", localSaleListed);
         tag.putBoolean("marketSaleListed", marketSaleListed);
@@ -861,6 +1017,10 @@ public final class Region {
         region.rollingBack = tag.getBoolean("rollingBack");
         region.snapshotLimitReached = tag.getBoolean("snapshotLimitReached");
         region.tenantBuildAllowed = tag.getBoolean("tenantBuildAllowed");
+        region.keepRenovation = tag.getBoolean("keepRenovation");
+        String savedDescription = sanitizeDescription(tag.getString("description"));
+        region.description = savedDescription == null ? "" : savedDescription;
+        region.photoCount = Math.max(0, Math.min(10, tag.getInt("photoCount")));
         try {
             region.saleMode = SaleMode.valueOf(tag.getString("saleMode"));
         } catch (IllegalArgumentException exception) {

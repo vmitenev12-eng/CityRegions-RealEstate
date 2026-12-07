@@ -38,11 +38,7 @@ public final class TradeSignItem extends SignItem {
             return true;
         }
         RegionData data = RegionData.get(serverLevel);
-        Region property = data.findAt(
-                pos,
-                serverLevel.dimension().location().toString(),
-                Region.Type.PROPERTY
-        );
+        Region property = data.unitAt(pos, serverLevel.dimension().location().toString());
         if (property != null && player instanceof ServerPlayer serverPlayer) {
             if (!property.addTradeSign(pos)) {
                 serverPlayer.sendSystemMessage(Component.translatable(
@@ -83,6 +79,21 @@ public final class TradeSignItem extends SignItem {
         if (changed) {
             data.setDirty();
         }
+    }
+
+    /** A finished deal takes its signs down; the owner puts up a new one for the next offer. */
+    public static void removeSigns(ServerLevel level, RegionData data, Region property) {
+        if (property == null || !property.dimension().equals(level.dimension().location().toString())) {
+            return;
+        }
+        for (BlockPos pos : property.tradeSignPositions()) {
+            if (level.hasChunkAt(pos) && level.getBlockEntity(pos) instanceof SignBlockEntity sign
+                    && isTradeSign(sign)) {
+                level.removeBlock(pos, false);
+            }
+        }
+        property.clearTradeSigns();
+        data.setDirty();
     }
 
     public static boolean isTradeSign(SignBlockEntity sign) {

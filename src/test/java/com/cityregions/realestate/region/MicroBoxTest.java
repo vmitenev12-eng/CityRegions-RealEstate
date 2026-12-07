@@ -34,4 +34,24 @@ class MicroBoxTest {
                 new MicroBox(60, 12, 31, 64, 16, 35, 64).boundaryFaces()
         );
     }
+
+    @Test
+    void acceptsWallPlatesOneSixteenthThick() {
+        MicroBox wall = new MicroBox(0, 0, 0, 1, 16, 16, 16);
+
+        assertTrue(wall.isBoundaryLayer());
+        assertEquals(List.of(Direction.WEST), wall.boundaryFaces());
+        assertFalse(new MicroBox(1, 0, 0, 2, 16, 16, 16).isBoundaryLayer());
+        assertFalse(new MicroBox(0, 0, 0, 2, 16, 16, 16).isBoundaryLayer());
+    }
+
+    @Test
+    void finerGridPlatesAtMostOneSixteenthThickQualify() {
+        MicroBox thin = new MicroBox(0, 13, 2, 1, 27, 13, 32);
+
+        assertTrue(thin.isBoundaryLayer());
+        assertEquals(List.of(Direction.WEST), thin.boundaryFaces());
+        assertTrue(new MicroBox(0, 13, 2, 2, 27, 13, 32).isBoundaryLayer());
+        assertFalse(new MicroBox(0, 13, 2, 3, 27, 13, 32).isBoundaryLayer());
+    }
 }

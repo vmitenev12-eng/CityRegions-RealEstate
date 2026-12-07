@@ -517,7 +517,7 @@ class RegionDataTest {
     }
 
     @Test
-    void saleChannelsCanBeCombinedWithoutSharingAuctionPriceOrExpiry() {
+    void saleListingsSurviveSaveAndExpireIndependently() {
         Region property = new Region(
                 "property",
                 Region.Type.PROPERTY,
@@ -527,38 +527,26 @@ class RegionDataTest {
                 new Cuboid(0, 60, 0, 4, 70, 4)
         );
         long start = System.currentTimeMillis();
-        assertTrue(property.configureSaleListings(
-                true,
-                true,
-                true,
-                100_000,
-                start,
-                7L * 24 * 60 * 60 * 1_000
-        ));
-        UUID bidder = UUID.randomUUID();
-        assertTrue(property.placeAuctionBid(bidder, 125_000, start + 1_000));
-
-        assertEquals(100_000, property.directSalePriceCents());
-        assertEquals(100_000, property.auctionStartingPriceCents());
-        assertEquals(125_000, property.auctionPriceCents());
-        assertEquals(Region.SaleMode.AUCTION, property.saleMode());
+        assertTrue(property.configureSaleListings(true, true, false, 100_000, start, 0));
 
         Region restored = Region.load(property.save());
         assertTrue(restored.localSaleListed());
         assertTrue(restored.marketSaleListed());
-        assertTrue(restored.auctionListed());
         assertEquals(100_000, restored.directSalePriceCents());
-        assertEquals(125_000, restored.auctionPriceCents());
-        assertEquals(bidder, restored.auctionBidder());
-
         restored.expireMarketplaceSaleListing();
         assertTrue(restored.localSaleListed());
         assertFalse(restored.marketSaleListed());
-        assertTrue(restored.auctionListed());
-        restored.expireAuctionListing();
-        assertTrue(restored.localSaleListed());
-        assertFalse(restored.auctionListed());
-        assertEquals(Region.SaleMode.LOCAL_DIRECT, restored.saleMode());
+
+        Region lot = new Region("lot", Region.Type.PROPERTY, "minecraft:overworld", "city",
+                UUID.randomUUID(), new Cuboid(10, 60, 10, 14, 70, 14));
+        assertTrue(lot.configureSaleListings(false, false, true, 100_000, start, 7L * 24 * 60 * 60 * 1_000));
+        UUID bidder = UUID.randomUUID();
+        assertTrue(lot.placeAuctionBid(bidder, 125_000, start + 1_000));
+        Region restoredLot = Region.load(lot.save());
+        assertEquals(bidder, restoredLot.auctionBidder());
+        assertEquals(125_000, restoredLot.auctionPriceCents());
+        restoredLot.expireAuctionListing();
+        assertEquals(Region.SaleMode.NONE, restoredLot.saleMode());
     }
 
     @Test
@@ -578,5 +566,263 @@ class RegionDataTest {
         assertEquals(Set.of(sign), Region.load(property.save()).tradeSignPositions());
         assertTrue(property.removeTradeSign(sign));
         assertFalse(property.removeTradeSign(sign));
+    }
+
+    @Test
+    void signOfferAllowsApplicationsWithoutMarketplaceListingAndCanBeClearedAfterTheDeal() {
+        UUID owner = UUID.randomUUID();
+        UUID applicant = UUID.randomUUID();
+        RegionData data = new RegionData();
+        Region property = new Region(
+                "sign-property",
+                Region.Type.PROPERTY,
+                "minecraft:overworld",
+                "city",
+                owner,
+                new Cuboid(1, 60, 1, 4, 70, 4)
+        );
+        assertTrue(property.setRentPriceCents(1_000));
+        assertTrue(data.create(property));
+
+        assertFalse(property.directRentAvailable());
+        assertFalse(data.applyForRental(property.id(), applicant));
+        assertTrue(property.addTradeSign(new BlockPos(2, 61, 1)));
+        assertTrue(property.directRentAvailable());
+        assertTrue(data.applyForRental(property.id(), applicant));
+
+        property.clearTradeSigns();
+        assertTrue(property.tradeSignPositions().isEmpty());
+        assertFalse(property.directRentAvailable());
+    }
+
+    @Test
+    void keepRenovationDiscardsSnapshotsInsteadOfRollingBack() {
+        UUID owner = UUID.randomUUID();
+        UUID tenant = UUID.randomUUID();
+        RegionData data = new RegionData();
+        Region property = new Region(
+                "keep-property",
+                Region.Type.PROPERTY,
+                "minecraft:overworld",
+                "city",
+                owner,
+                new Cuboid(1, 60, 1, 4, 70, 4)
+        );
+        assertTrue(property.setRentPriceCents(1_000));
+        assertTrue(property.addTradeSign(new BlockPos(2, 61, 1)));
+        assertTrue(data.create(property));
+        assertTrue(data.applyForRental(property.id(), tenant));
+        assertTrue(data.approveRental(property.id(), owner, tenant, System.currentTimeMillis()));
+        assertTrue(property.setKeepRenovation(true));
+
+        assertTrue(data.beginRentalRollback(property.id(), owner));
+        assertFalse(property.rollingBack());
+        assertEquals(0, property.rentalSnapshotCount());
+        assertTrue(Region.load(property.save()).keepRenovation());
+    }
+
+    private static Region freeProperty(String id, UUID owner) {
+        return new Region(id, Region.Type.PROPERTY, "minecraft:overworld", "city", owner,
+                new Cuboid(1, 60, 1, 4, 70, 4));
+    }
+
+    @Test
+    void directAndMarketplaceListingsCombineButAuctionIsExclusive() {
+        UUID owner = UUID.randomUUID();
+        long now = System.currentTimeMillis();
+        long threeDays = 3L * 24 * 60 * 60 * 1_000;
+
+        Region combined = freeProperty("combined", owner);
+        assertTrue(combined.configureSaleListings(true, false, false, 100_000, now, 0));
+        assertTrue(combined.configureSaleListings(false, true, false, 999_999, now, 0));
+        assertEquals(100_000, combined.directSalePriceCents());
+        assertTrue(combined.localSaleListed() && combined.marketSaleListed());
+        assertFalse(combined.configureSaleListings(false, false, true, 100_000, now, threeDays));
+        combined.disableLocalSale();
+        assertTrue(combined.marketSaleListed());
+        assertFalse(combined.localSaleListed());
+
+        Region auction = freeProperty("auction", owner);
+        assertTrue(auction.configureSaleListings(false, false, true, 100_000, now, threeDays));
+        assertFalse(auction.configureSaleListings(true, false, false, 100_000, now, 0));
+        assertFalse(auction.configureSaleListings(false, true, false, 100_000, now, 0));
+    }
+
+    @Test
+    void auctionBidsMustBeatTheLeaderAndLateBidsExtendTheLot() {
+        UUID owner = UUID.randomUUID();
+        UUID first = UUID.randomUUID();
+        UUID second = UUID.randomUUID();
+        long start = System.currentTimeMillis();
+        long threeDays = 3L * 24 * 60 * 60 * 1_000;
+        Region property = freeProperty("late", owner);
+        assertTrue(property.configureSaleListings(false, false, true, 100_000, start, threeDays));
+        long end = property.auctionExpiresAt();
+
+        assertFalse(property.placeAuctionBid(first, 99_999, start + 1_000));
+        assertTrue(property.placeAuctionBid(first, 100_000, start + 1_000));
+        assertEquals(end, property.auctionExpiresAt());
+        assertFalse(property.placeAuctionBid(first, 120_000, start + 2_000));
+        assertFalse(property.placeAuctionBid(second, 100_000, start + 2_000));
+        assertTrue(property.placeAuctionBid(second, 100_001, end - 60_000));
+        assertEquals(end + 30L * 60 * 1_000, property.auctionExpiresAt());
+        assertEquals(second, property.auctionBidder());
+    }
+
+    @Test
+    void distanceToRegionIsZeroInsideAndGrowsOutside() {
+        Region property = freeProperty("distance", UUID.randomUUID());
+
+        assertEquals(0.0, property.distanceSqTo(2.5, 65, 2.5));
+        assertEquals(100.0, property.distanceSqTo(15, 65, 2.5));
+    }
+
+    @Test
+    void saleTransferClearsPreviousOwnersProtectionFlags() {
+        UUID seller = UUID.randomUUID();
+        UUID buyer = UUID.randomUUID();
+        Region property = new Region(
+                "flag-property",
+                Region.Type.PROPERTY,
+                "minecraft:overworld",
+                "city",
+                seller,
+                new Cuboid(1, 60, 1, 4, 70, 4)
+        );
+        property.setFlag(Region.Flag.BUILD, false);
+
+        property.transferOwnershipFromSale(buyer);
+
+        assertEquals(buyer, property.owner());
+        assertNull(property.flag(Region.Flag.BUILD));
+    }
+
+    private static final String DIM = "minecraft:overworld";
+
+    private RegionData cityWithHouse(UUID mayor, UUID houseOwner) {
+        RegionData data = new RegionData();
+        Cuboid all = new Cuboid(0, 0, 0, 100, 100, 100);
+        assertEquals(RegionData.RegisterStatus.OK, data.register(RegionKind.CITY, "c", DIM, all, all,
+                "", "", mayor, true).status());
+        Region house = data.register(RegionKind.HOUSE, "", DIM, new Cuboid(0, 0, 0, 40, 40, 40), all,
+                "Ул", "1", mayor, true).region();
+        assertNotNull(house);
+        house.setOwner(houseOwner);
+        return data;
+    }
+
+    @Test
+    void ownerDividesOwnHouseIntoEntrancePremisesAndRoomButStrangerCannot() {
+        UUID mayor = UUID.randomUUID();
+        UUID owner = UUID.randomUUID();
+        UUID stranger = UUID.randomUUID();
+        RegionData data = cityWithHouse(mayor, owner);
+        Cuboid entranceZone = new Cuboid(0, 0, 0, 20, 40, 40);
+
+        assertEquals(RegionData.RegisterStatus.NOT_ALLOWED, data.register(RegionKind.ENTRANCE, "", DIM,
+                entranceZone, entranceZone, "", "1", stranger, false).status());
+        assertEquals(RegionData.RegisterStatus.NOT_ALLOWED, data.register(RegionKind.HOUSE, "", DIM,
+                entranceZone, entranceZone, "Ул", "2", owner, false).status());
+        Region entrance = data.register(RegionKind.ENTRANCE, "", DIM, entranceZone, entranceZone,
+                "", "1", owner, false).region();
+        assertNotNull(entrance);
+        assertEquals(owner, entrance.owner());
+        Cuboid flat = new Cuboid(0, 0, 0, 10, 10, 10);
+        Region premises = data.register(RegionKind.PREMISES, "", DIM, flat, flat, "", "5", owner, false).region();
+        assertNotNull(premises);
+        assertEquals(RegionKind.PREMISES, data.kindOf(premises));
+        assertTrue(premises == data.unitAt(new BlockPos(2, 2, 2), DIM));
+        assertTrue(data.isOwnRoom(premises, owner));
+    }
+
+    @Test
+    void leasedHouseBlocksDivisionAndTenantRightsReachUnsoldChildren() {
+        UUID mayor = UUID.randomUUID();
+        UUID owner = UUID.randomUUID();
+        UUID tenant = UUID.randomUUID();
+        RegionData data = cityWithHouse(mayor, owner);
+        Cuboid entranceZone = new Cuboid(0, 0, 0, 20, 40, 40);
+        Region entrance = data.register(RegionKind.ENTRANCE, "", DIM, entranceZone, entranceZone,
+                "", "1", owner, false).region();
+        Region house = data.parentOf(entrance);
+
+        assertTrue(data.isFreeForDeal(house));
+        assertTrue(data.isFreeForDeal(entrance));
+        assertTrue(house.setRentPriceCents(1000));
+        assertTrue(house.startRental(tenant, System.currentTimeMillis() + 86_400_000L, 86_400_000L));
+
+        assertFalse(data.isFreeForDeal(entrance));
+        assertTrue(house == data.effectivePropertyAt(new BlockPos(2, 2, 2), DIM));
+        assertEquals(RegionData.RegisterStatus.PARENT_BUSY, data.register(RegionKind.PREMISES, "", DIM,
+                new Cuboid(0, 0, 0, 5, 5, 5), entranceZone, "", "9", owner, false).status());
+    }
+
+    @Test
+    void houseSaleMovesOnlyUnitsTheSellerStillHolds() {
+        UUID mayor = UUID.randomUUID();
+        UUID seller = UUID.randomUUID();
+        UUID buyer = UUID.randomUUID();
+        UUID neighbour = UUID.randomUUID();
+        RegionData data = cityWithHouse(mayor, seller);
+        Cuboid a = new Cuboid(0, 0, 0, 20, 40, 40);
+        Cuboid b = new Cuboid(21, 0, 0, 40, 40, 40);
+        Region first = data.register(RegionKind.ENTRANCE, "", DIM, a, a, "", "1", seller, false).region();
+        Region second = data.register(RegionKind.ENTRANCE, "", DIM, b, b, "", "2", seller, false).region();
+        second.transferOwnershipFromSale(neighbour);
+        Region house = data.parentOf(first);
+
+        data.transferRooms(house, seller, buyer);
+
+        assertEquals(buyer, first.owner());
+        assertEquals(neighbour, second.owner());
+        assertTrue(data.changeOwner(house, buyer));
+    }
+
+    @Test
+    void descriptionKeepsLineBreaksRejectsOverLimitAndClearsOnSale() {
+        UUID mayor = UUID.randomUUID();
+        UUID owner = UUID.randomUUID();
+        RegionData data = cityWithHouse(mayor, owner);
+        Region house = data.unitAt(new BlockPos(2, 2, 2), DIM);
+
+        assertEquals("", house.description());
+        assertTrue(house.setDescription("  Светлый дом\r\nРядом метро\u0007  "));
+        assertEquals("Светлый дом\nРядом метро", house.description());
+        assertTrue(house.setDescription("x".repeat(Region.MAX_DESCRIPTION_LENGTH)));
+        assertFalse(house.setDescription("x".repeat(Region.MAX_DESCRIPTION_LENGTH + 1)));
+        assertEquals(Region.MAX_DESCRIPTION_LENGTH, house.description().length());
+        assertEquals(Region.MAX_DESCRIPTION_LENGTH,
+                Region.load(house.save()).description().length());
+
+        house.transferOwnershipFromSale(UUID.randomUUID());
+        assertEquals("", house.description());
+    }
+
+    @Test
+    void entranceMayStickOutOfHouseByAFewBlocksButNotFurther() {
+        UUID mayor = UUID.randomUUID();
+        UUID owner = UUID.randomUUID();
+        RegionData data = cityWithHouse(mayor, owner);
+        Cuboid near = new Cuboid(-RegionData.ENTRANCE_PROTRUSION, 0, 10, 10, 40, 20);
+        Cuboid far = new Cuboid(-RegionData.ENTRANCE_PROTRUSION - 1, 0, 25, 10, 40, 30);
+
+        Region entrance = data.register(RegionKind.ENTRANCE, "", DIM, near, near, "", "1", owner, false).region();
+        assertNotNull(entrance);
+        assertEquals(RegionData.RegisterStatus.NO_PARENT, data.register(RegionKind.ENTRANCE, "", DIM, far, far,
+                "", "2", owner, false).status());
+
+        EntrancePoint door = EntrancePoint.of(entrance.zones(), data.parentOf(entrance).zones());
+        assertEquals(-RegionData.ENTRANCE_PROTRUSION, door.x());
+        assertEquals(15, door.z());
+    }
+
+    @Test
+    void entrancePointIsTheCentreWhenNothingSticksOut() {
+        EntrancePoint door = EntrancePoint.of(
+                java.util.List.of(new Cuboid(0, 5, 0, 10, 9, 20)),
+                java.util.List.of(new Cuboid(0, 0, 0, 40, 40, 40)));
+        assertEquals(5, door.x());
+        assertEquals(5, door.y());
+        assertEquals(10, door.z());
     }
 }

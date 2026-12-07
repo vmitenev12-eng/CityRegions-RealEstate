@@ -36,11 +36,7 @@ public class RoomMarkerItem extends Item {
         }
         BlockPos target = context.getClickedPos().relative(context.getClickedFace());
         RegionData data = RegionData.get(player.serverLevel());
-        Region property = data.findAt(
-                target,
-                player.level().dimension().location().toString(),
-                Region.Type.PROPERTY
-        );
+        Region property = data.unitAt(target, player.level().dimension().location().toString());
         Region premises = property != null && data.isRoom(property) ? data.parentOf(property) : property;
         if (PermissionLevels.effectiveLevel(player) < 2
                 || premises == null || !premises.owner().equals(player.getUUID())) {

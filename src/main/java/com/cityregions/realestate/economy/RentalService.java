@@ -20,7 +20,17 @@ public final class RentalService {
     public static boolean apply(ServerPlayer applicant, String propertyId) {
         RegionData data = RegionData.get(applicant.serverLevel());
         Region property = data.region(propertyId);
-        if (property == null || !data.applyForRental(propertyId, applicant.getUUID())) {
+        if (property == null) {
+            return false;
+        }
+        boolean viaMarketplace = property.marketplaceRentListed()
+                && System.currentTimeMillis() < property.marketplaceRentExpiresAt();
+        if (!viaMarketplace && property.distanceSqTo(applicant.getX(), applicant.getY(), applicant.getZ())
+                > PropertyTradeService.DIRECT_DEAL_RADIUS_SQ) {
+            applicant.sendSystemMessage(Component.translatable("economy.cityregions_realestate.direct_too_far"));
+            return false;
+        }
+        if (!data.applyForRental(propertyId, applicant.getUUID())) {
             return false;
         }
         notify(applicant.serverLevel(), property.owner(),
@@ -36,7 +46,7 @@ public final class RentalService {
     ) {
         RegionData data = RegionData.get(owner.serverLevel());
         Region property = data.region(propertyId);
-        if (property == null || property.type() != Region.Type.PROPERTY
+        if (property == null || property.type() == Region.Type.CITY
                 || !property.owner().equals(owner.getUUID())
                 || !property.rentalApplicants().contains(applicantId)
                 || property.tenant() != null || property.rollingBack()) {
@@ -64,7 +74,7 @@ public final class RentalService {
             refundPeriod(owner.serverLevel(), data, property, applicantId, property.marketplaceRentListed());
             return false;
         }
-        TradeSignItem.refreshRegion(owner.serverLevel(), data, property);
+        TradeSignItem.removeSigns(owner.serverLevel(), data, property);
         notify(owner.serverLevel(), applicantId,
                 Component.translatable("economy.cityregions_realestate.rental_accepted", propertyId));
         return true;
@@ -78,9 +88,17 @@ public final class RentalService {
         }
         UUID tenant = property.tenant();
         UUID owner = property.owner();
+        if (!(owner.equals(actor.getUUID()) || tenant.equals(actor.getUUID()))) {
+            return false;
+        }
+        if (!refundUnusedPeriod(actor.serverLevel(), data, property, tenant)) {
+            actor.sendSystemMessage(Component.translatable("economy.cityregions_realestate.rental_refund_failed"));
+            return false;
+        }
         if (!data.beginRentalRollback(propertyId, actor.getUUID())) {
             return false;
         }
+        com.cityregions.realestate.api.ApiEvents.rentalEnded(property, owner, tenant);
         TradeSignItem.refreshRegion(actor.serverLevel(), data, property);
         notify(actor.serverLevel(), tenant,
                 Component.translatable("economy.cityregions_realestate.rental_ended", propertyId));
@@ -95,7 +113,7 @@ public final class RentalService {
         RegionData data = RegionData.get(level);
         long now = System.currentTimeMillis();
         for (Region property : data.regions()) {
-            if (property.type() != Region.Type.PROPERTY || property.tenant() == null
+            if (property.type() == Region.Type.CITY || property.tenant() == null
                     || property.rollingBack()) {
                 continue;
             }
@@ -149,6 +167,59 @@ public final class RentalService {
         }
     }
 
+    /** Tax and marketplace commission on one rent payment; the city owner is exempt, everyone else pays. */
+    private static long rentCharges(Region city, Region property, long rent, boolean marketplaceCommission) {
+        if (city.owner().equals(property.owner())) {
+            return 0;
+        }
+        long rentTax = (rent * city.taxBasisPoints() + 5_000) / 10_000;
+        long marketFee = marketplaceCommission
+                ? (rent * city.marketRentCommissionBasisPoints() + 5_000) / 10_000
+                : 0;
+        return Math.addExact(rentTax, marketFee);
+    }
+
+    /**
+     * Gives the tenant back the unused part of the paid period (tax is returned from the treasury,
+     * the rest from the owner). Marketplace commission is not returned. False when it cannot be paid.
+     */
+    private static boolean refundUnusedPeriod(ServerLevel level, RegionData data, Region property, UUID tenant) {
+        long period = property.activeRentalPeriodMillis();
+        long rent = property.rentPriceCents();
+        long remaining = property.nextPaymentAt() - System.currentTimeMillis();
+        if (property.graceDeadlineAt() > 0 || period <= 0 || rent <= 0 || remaining <= 0) {
+            return true;
+        }
+        remaining = Math.min(remaining, period);
+        long refund = java.math.BigInteger.valueOf(rent)
+                .multiply(java.math.BigInteger.valueOf(remaining))
+                .divide(java.math.BigInteger.valueOf(period))
+                .longValueExact();
+        if (refund <= 0) {
+            return true;
+        }
+        Region city = data.region(property.parentCityId());
+        long tax = city == null ? 0 : rentCharges(city, property, refund, false);
+        Map<UUID, Long> changes = new HashMap<>();
+        changes.merge(tenant, refund, Math::addExact);
+        changes.merge(property.owner(), -(refund - tax), Math::addExact);
+        if (tax > 0 && !data.canWithdrawCityTreasury(city.id(), city.owner(), tax)) {
+            return false;
+        }
+        if (!EconomyService.applyDeltas(level, changes)) {
+            return false;
+        }
+        if (tax > 0 && !data.withdrawCityTreasury(city.id(), city.owner(), tax)) {
+            Map<UUID, Long> reversal = new HashMap<>();
+            changes.forEach((player, delta) -> reversal.put(player, Math.negateExact(delta)));
+            EconomyService.applyDeltas(level, reversal);
+            return false;
+        }
+        notify(level, tenant, Component.translatable(
+                "economy.cityregions_realestate.rental_refund", refund / 100.0));
+        return true;
+    }
+
     private static boolean collectPeriod(
             ServerLevel level,
             RegionData data,
@@ -164,11 +235,7 @@ public final class RentalService {
         if (city == null || city.type() != Region.Type.CITY) {
             return false;
         }
-        long rentTax = (rent * city.taxBasisPoints() + 5_000) / 10_000;
-        long marketFee = marketplaceCommission
-                ? (rent * city.marketRentCommissionBasisPoints() + 5_000) / 10_000
-                : 0;
-        long tax = Math.addExact(rentTax, marketFee);
+        long tax = rentCharges(city, property, rent, marketplaceCommission);
         if (tax > 0 && !data.canCreditCityTreasury(city.id(), tax)) {
             return false;
         }
@@ -201,11 +268,7 @@ public final class RentalService {
         if (rent <= 0 || city == null) {
             return;
         }
-        long rentTax = (rent * city.taxBasisPoints() + 5_000) / 10_000;
-        long marketFee = marketplaceCommission
-                ? (rent * city.marketRentCommissionBasisPoints() + 5_000) / 10_000
-                : 0;
-        long tax = Math.addExact(rentTax, marketFee);
+        long tax = rentCharges(city, property, rent, marketplaceCommission);
         Map<UUID, Long> changes = new HashMap<>();
         changes.merge(tenant, rent, Math::addExact);
         changes.merge(property.owner(), -(rent - tax), Math::addExact);
@@ -229,6 +292,7 @@ public final class RentalService {
         if (!data.beginRentalRollback(property.id(), owner)) {
             throw new IllegalStateException("Could not end expired rental " + property.id());
         }
+        com.cityregions.realestate.api.ApiEvents.rentalEnded(property, owner, tenant);
         TradeSignItem.refreshRegion(level, data, property);
         notify(level, tenant,
                 Component.translatable("economy.cityregions_realestate.rental_expired", property.id()));

@@ -108,6 +108,7 @@ public final class RegionManagementScreen extends Screen {
             case UNITS -> buildUnitList();
             case ROOMS -> buildRoomList();
             case DETAILS -> buildDetails();
+            case FLAGS -> buildFlags();
             case DELETE_CONFIRMATION -> buildDeleteConfirmation();
         }
     }
@@ -264,7 +265,7 @@ public final class RegionManagementScreen extends Screen {
         boolean structure = selected.type().equals("BUILDING") || selected.type().equals("ENTRANCE");
         boolean mayDelete = canManage || isOwnRoom(selected);
         int sideButtonWidth = buttonWidth(72);
-        if (canManage && !structure) {
+        if (canManage) {
             addRenderableWidget(Button.builder(
                     Component.translatable("gui.cityregions_realestate.access"),
                     button -> RegionNetwork.requestAccessRefresh(selected.id())
@@ -289,10 +290,17 @@ public final class RegionManagementScreen extends Screen {
                     button -> RegionNetwork.requestMergeSelection(selected.id())
             ));
         }
-        if (!structure) {
+        actions.add(Button.builder(
+                Component.translatable("economy.cityregions_realestate.open_rental"),
+                button -> RegionNetwork.requestOpenRental(selected.id())
+        ));
+        if (mayEditFlags(selected)) {
             actions.add(Button.builder(
-                    Component.translatable("economy.cityregions_realestate.open_rental"),
-                    button -> RegionNetwork.requestOpenRental(selected.id())
+                    Component.translatable("gui.cityregions_realestate.flags"),
+                    button -> {
+                        view = View.FLAGS;
+                        rebuildRegionWidgets();
+                    }
             ));
         }
         if (property && !isRoom(selected)
@@ -315,27 +323,62 @@ public final class RegionManagementScreen extends Screen {
             }
         }
 
-        boolean compact = panelHeight < 220;
-        int flagsTop = compact ? top + panelHeight - 72 : top + 178;
+    }
+
+    private static final Region.Flag[][] FLAG_GROUPS = {
+            {Region.Flag.BUILD, Region.Flag.INTERACT, Region.Flag.CONTAINERS, Region.Flag.USE_BEDS,
+                    Region.Flag.PVP, Region.Flag.HARM_PASSIVE},
+            {Region.Flag.ENTER, Region.Flag.DOORS, Region.Flag.SWITCHES},
+            {Region.Flag.FIRE, Region.Flag.EXPLOSIONS, Region.Flag.MACHINES, Region.Flag.FLUIDS},
+            {Region.Flag.FARMING, Region.Flag.ANIMALS, Region.Flag.VEHICLES},
+            {Region.Flag.SPAWN_MOBS, Region.Flag.ITEM_PICKUP, Region.Flag.DECORATIONS}
+    };
+    private static final String[] FLAG_GROUP_KEYS = {"basic", "entry", "fire", "farm", "mobs"};
+    private int flagGroup;
+
+    private boolean mayEditFlags(RegionInfo region) {
+        return canManage || !region.type().equals(Region.Type.CITY.name()) && isOwnedByViewer(region)
+                && region.tenantId().isEmpty();
+    }
+
+    private void buildFlags() {
+        RegionInfo selected = selectedRegion();
+        addBackButton(() -> view = View.DETAILS);
+        if (selected == null || !mayEditFlags(selected)) {
+            return;
+        }
+        addRenderableWidget(Button.builder(
+                Component.translatable("gui.cityregions_realestate.flag_group",
+                        Component.translatable("gui.cityregions_realestate.flag_group."
+                                + FLAG_GROUP_KEYS[flagGroup])),
+                button -> {
+                    flagGroup = (flagGroup + 1) % FLAG_GROUPS.length;
+                    rebuildRegionWidgets();
+                }
+        ).bounds(left + 10, top + 46, panelWidth - 20, 20).build());
         int flagWidth = (panelWidth - 30) / 2;
-        for (Region.Flag flag : canManage && !structure ? Region.Flag.values() : new Region.Flag[0]) {
-            int ordinal = flag.ordinal();
-            int row = ordinal / 2;
-            int column = ordinal % 2;
-            int value = selected.flags().get(ordinal);
+        Region.Flag[] flags = FLAG_GROUPS[flagGroup];
+        for (int i = 0; i < flags.length; i++) {
+            Region.Flag flag = flags[i];
+            int value = selected.flags().get(flag.ordinal());
             int nextValue = switch (value) {
                 case 2 -> 1;
                 case 1 -> 0;
                 default -> 2;
             };
+            String key = flag.name().toLowerCase(Locale.ROOT);
             Component label = Component.translatable(
                     "gui.cityregions_realestate.flag",
-                    Component.translatable("gui.cityregions_realestate.flag." + flag.name().toLowerCase(Locale.ROOT)),
-                    Component.translatable("gui.cityregions_realestate.value." + (value == 2 ? "default" : value == 1 ? "on" : "off"))
+                    Component.translatable("gui.cityregions_realestate.flag." + key),
+                    Component.translatable("gui.cityregions_realestate.value."
+                            + (value == 2 ? "default" : value == 1 ? "on" : "off"))
             );
             addRenderableWidget(Button.builder(label, button ->
-                    RegionNetwork.requestFlagChange(selected.id(), flag, nextValue)
-            ).bounds(left + 10 + column * (flagWidth + 10), flagsTop + row * 22, flagWidth, 20).build());
+                            RegionNetwork.requestFlagChange(selected.id(), flag, nextValue))
+                    .tooltip(net.minecraft.client.gui.components.Tooltip.create(
+                            Component.translatable("gui.cityregions_realestate.flag." + key + ".tip")))
+                    .bounds(left + 10 + (i % 2) * (flagWidth + 10), top + 72 + (i / 2) * 22, flagWidth, 20)
+                    .build());
         }
     }
 
@@ -442,8 +485,10 @@ public final class RegionManagementScreen extends Screen {
     }
 
     private boolean isOwnRoom(RegionInfo region) {
-        return isRoom(region) && isOwnedByViewer(region)
-                && isOwnedByViewer(regionById(region.parentRegionId()));
+        RegionInfo parent = regionById(region.parentRegionId());
+        return !region.type().equals(Region.Type.CITY.name()) && isOwnedByViewer(region)
+                && parent != null && !parent.type().equals(Region.Type.CITY.name())
+                && isOwnedByViewer(parent);
     }
 
     private Component addressChoiceLabel(Filter filter, String value, int maxWidth) {
@@ -537,7 +582,7 @@ public final class RegionManagementScreen extends Screen {
                 }
         ).bounds(left + 8, y, buttonWidth, 20).build());
         addRenderableWidget(Button.builder(
-                Component.translatable("economy.cityregions_realestate.marketplace"),
+                Component.translatable("gui.cityregions_realestate.hub.title"),
                 button -> RegionNetwork.requestOpenRental("")
         ).bounds(left + 8 + buttonWidth + gap, y, buttonWidth, 20).build());
         addRenderableWidget(Button.builder(
@@ -620,6 +665,12 @@ public final class RegionManagementScreen extends Screen {
             if (premises != null && roomsOf(premises.id()).isEmpty()) {
                 drawClipped(graphics, Component.translatable("gui.cityregions_realestate.rooms_hint"),
                         left + 12, top + 52, panelWidth - 24);
+            }
+        } else if (view == View.FLAGS) {
+            RegionInfo selected = selectedRegion();
+            if (selected != null) {
+                drawClipped(graphics, Component.translatable("gui.cityregions_realestate.flags_title",
+                        selected.id()), left + 10, top + 8, panelWidth - 20);
             }
         } else if (view == View.DELETE_CONFIRMATION) {
             renderDeleteConfirmation(graphics);
@@ -765,6 +816,7 @@ public final class RegionManagementScreen extends Screen {
         UNITS,
         ROOMS,
         DETAILS,
+        FLAGS,
         DELETE_CONFIRMATION
     }
 
