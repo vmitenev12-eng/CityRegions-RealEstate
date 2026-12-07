@@ -39,7 +39,10 @@ public final class RegionProtectionEvents {
         if (!(event.getEntity() instanceof ServerPlayer player) || !isBuildingEntity(event.getTarget())) {
             return;
         }
-        if (!RegionEvents.allowed(player, event.getTarget().blockPosition(), Region.Flag.BUILD)) {
+        boolean decoration = event.getTarget() instanceof HangingEntity || event.getTarget() instanceof ArmorStand;
+        if (!RegionEvents.allowed(player, event.getTarget().blockPosition(), Region.Flag.BUILD)
+                && !(decoration && RegionEvents.allowed(player, event.getTarget().blockPosition(),
+                Region.Flag.DECORATIONS))) {
             event.setCanceled(true);
             RegionEvents.deny(player);
         }
@@ -59,12 +62,29 @@ public final class RegionProtectionEvents {
         if (!(event.getEntity() instanceof ServerPlayer player)) {
             return;
         }
+        if (target instanceof net.minecraft.world.entity.animal.Animal
+                && RegionEvents.explicitlyDenied(player, target.blockPosition(), Region.Flag.ANIMALS)) {
+            event.setCanceled(true);
+            event.setCancellationResult(net.minecraft.world.InteractionResult.FAIL);
+            RegionEvents.deny(player);
+            return;
+        }
+        if ((target instanceof Boat || target instanceof AbstractMinecart)
+                && !(target instanceof ContainerEntity)
+                && !RegionEvents.allowed(player, target.blockPosition(), Region.Flag.VEHICLES)) {
+            event.setCanceled(true);
+            event.setCancellationResult(net.minecraft.world.InteractionResult.FAIL);
+            RegionEvents.deny(player);
+            return;
+        }
         Region.Flag flag = target instanceof ContainerEntity
                 ? Region.Flag.CONTAINERS
                 : target instanceof HangingEntity || target instanceof ArmorStand
                 ? Region.Flag.BUILD
                 : null;
-        if (flag != null && !RegionEvents.allowed(player, target.blockPosition(), flag)) {
+        boolean decoration = target instanceof HangingEntity || target instanceof ArmorStand;
+        if (flag != null && !RegionEvents.allowed(player, target.blockPosition(), flag)
+                && !(decoration && RegionEvents.allowed(player, target.blockPosition(), Region.Flag.DECORATIONS))) {
             event.setCanceled(true);
             event.setCancellationResult(net.minecraft.world.InteractionResult.FAIL);
             RegionEvents.deny(player);
@@ -93,8 +113,8 @@ public final class RegionProtectionEvents {
                 && bucket.getFluid() != Fluids.EMPTY;
         RegionData data = RegionData.get(player.serverLevel());
         String dimension = player.level().dimension().location().toString();
-        boolean insideProperty = data.findAt(target, dimension, Region.Type.PROPERTY) != null
-                || data.findAt(placement, dimension, Region.Type.PROPERTY) != null;
+        boolean insideProperty = RegionEvents.lockedUnit(data, target, dimension, Region.Flag.FLUIDS)
+                || RegionEvents.lockedUnit(data, placement, dimension, Region.Flag.FLUIDS);
         if ((placingFluid && insideProperty)
                 || !RegionEvents.allowed(player, target, Region.Flag.BUILD)
                 || !RegionEvents.allowed(player, placement, Region.Flag.BUILD)) {
@@ -112,7 +132,7 @@ public final class RegionProtectionEvents {
         }
         RegionData data = RegionData.get(level);
         String dimension = level.dimension().location().toString();
-        if (data.findAt(event.getPos(), dimension, Region.Type.PROPERTY) != null
+        if (RegionEvents.lockedUnit(data, event.getPos(), dimension, Region.Flag.EXPLOSIONS)
                 || RegionEvents.cityBlocksBuilding(data, event.getPos(), dimension)) {
             event.setCanceled(true);
         }
@@ -124,15 +144,17 @@ public final class RegionProtectionEvents {
             return;
         }
         if (event.getEntity() instanceof ServerPlayer player) {
-            if (!RegionEvents.allowed(player, event.getPos(), Region.Flag.BUILD)) {
+            if (!RegionEvents.allowed(player, event.getPos(), Region.Flag.BUILD)
+                    && !RegionEvents.allowed(player, event.getPos(), Region.Flag.FARMING)) {
                 event.setCanceled(true);
             }
             return;
         }
         RegionData data = RegionData.get(level);
         String dimension = level.dimension().location().toString();
-        if (data.findAt(event.getPos(), dimension, Region.Type.PROPERTY) != null
-                || RegionEvents.cityBlocksBuilding(data, event.getPos(), dimension)) {
+        if ((data.findAt(event.getPos(), dimension, Region.Type.PROPERTY) != null
+                || RegionEvents.cityBlocksBuilding(data, event.getPos(), dimension))
+                && !RegionEvents.envOpen(data, event.getPos(), dimension, Region.Flag.FARMING)) {
             event.setCanceled(true);
         }
     }

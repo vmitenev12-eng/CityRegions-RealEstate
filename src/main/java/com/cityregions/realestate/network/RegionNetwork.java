@@ -32,7 +32,7 @@ import java.util.UUID;
 import java.util.function.Supplier;
 
 public final class RegionNetwork {
-    private static final String PROTOCOL_VERSION = "15";
+    private static final String PROTOCOL_VERSION = "16";
     private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(CityRegionsMod.MOD_ID, "main"),
             () -> PROTOCOL_VERSION,
@@ -608,6 +608,8 @@ public final class RegionNetwork {
                         SET_RENT_PRICE, SET_TENANT_BUILD_ALLOWED, SET_KEEP_RENOVATION, SET_TAX_RATE, SET_MARKET_RENT,
                         SET_RENTAL_PERIOD, LIST_FOR_SALE, CANCEL_SALE_LISTING, BUY_PROPERTY, BID_AUCTION,
                         SET_CITY_TRADE_RATES, WITHDRAW_CITY_TREASURY,
+                        // Owners tune the flags of their own house, entrance, premises or room.
+                        SET_FLAG,
                         // These check ownership themselves: owners may manage rooms in their premises.
                         OPEN_CREATE_GUI, CREATE_REGION, DELETE_REGION, GIVE_ROOM_MARKER -> true;
                 default -> false;
@@ -960,7 +962,7 @@ public final class RegionNetwork {
             String dimension = player.level().dimension().location().toString();
             List<CreateOption> options = new ArrayList<>();
             for (RegionKind kind : RegionKind.values()) {
-                if (!operator && kind != RegionKind.ROOM) {
+                if (!operator && (kind == RegionKind.CITY || kind == RegionKind.HOUSE)) {
                     continue;
                 }
                 Region parent = data.parentFor(kind, dimension, selection);
@@ -1153,6 +1155,12 @@ public final class RegionNetwork {
             if (region == null) {
                 player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.region_missing"));
                 sendSnapshot(player, "");
+                return;
+            }
+            boolean operator = PermissionLevels.canManageRegions(player.createCommandSourceStack());
+            if (!operator && (region.type() == Region.Type.CITY || !region.owner().equals(player.getUUID())
+                    || region.tenant() != null || region.rollingBack())) {
+                player.sendSystemMessage(Component.translatable("gui.cityregions_realestate.permission_denied"));
                 return;
             }
             if (flagValue == 2) {

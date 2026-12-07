@@ -57,8 +57,8 @@ public final class RegionCommands {
                                                         StringArgumentType.getString(context, "street"),
                                                         StringArgumentType.getString(context, "number")
                                                 ))))))
-                .then(numberedCreate("entrance", RegionKind.ENTRANCE, true))
-                .then(numberedCreate("premises", RegionKind.PREMISES, true))
+                .then(numberedCreate("entrance", RegionKind.ENTRANCE, false))
+                .then(numberedCreate("premises", RegionKind.PREMISES, false))
                 .then(numberedCreate("room", RegionKind.ROOM, false)
                         .then(Commands.literal("marker")
                                 .executes(context -> giveRoomMarker(context.getSource().getPlayerOrException())

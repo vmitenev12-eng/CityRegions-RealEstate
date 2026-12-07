@@ -42,6 +42,7 @@ public final class RentalManagementScreen extends Screen {
     private int auctionDurationIndex = 0;
     private int propertyPage;
     private int filterIndex;
+    private int kindIndex;
     private int applicantPage;
     private EditBox amountInput;
     private EditBox salePriceInput;
@@ -67,7 +68,7 @@ public final class RentalManagementScreen extends Screen {
         this.rentPeriodMillis = rentPeriodMillis;
         selected = regions.stream().filter(region -> region.id().equals(selectedId)).findFirst().orElse(null);
         if (selected == null) {
-            boolean waiting = regions.stream().anyMatch(region -> region.type().equals("PROPERTY")
+            boolean waiting = regions.stream().anyMatch(region -> !region.type().equals("CITY")
                     && (canManage || region.ownerId().equals(currentPlayerId()))
                     && !region.rentalApplicants().isEmpty());
             if (waiting) {
@@ -102,7 +103,7 @@ public final class RentalManagementScreen extends Screen {
                     }
                 }
         ).bounds(left + 8, top + 22, 72, 20).build());
-        if (selected != null && selected.type().equals("PROPERTY")) {
+        if (selected != null && !selected.type().equals("CITY")) {
             addRenderableWidget(Button.builder(
                     Component.translatable("economy.cityregions_realestate.property_list"),
                     button -> openPropertyList(PropertyListMode.OWNED)
@@ -396,6 +397,16 @@ public final class RentalManagementScreen extends Screen {
                 addRenderableWidget(tab);
             }
 
+            addRenderableWidget(Button.builder(
+                    Component.translatable("gui.cityregions_realestate.kind_filter",
+                            Component.translatable(KIND_KEYS[kindIndex])),
+                    button -> {
+                        kindIndex = (kindIndex + 1) % KIND_KEYS.length;
+                        propertyPage = 0;
+                        rebuildWidgets();
+                    }
+            ).bounds(left + 88, top + 22, panelWidth - 96, 20).build());
+
             String[] filters = filterKeys();
             if (filters.length > 0) {
                 filterIndex = Math.min(filterIndex, filters.length - 1);
@@ -459,7 +470,8 @@ public final class RentalManagementScreen extends Screen {
 
     private List<RegionInfo> propertyEntries() {
         return regions.stream()
-                .filter(region -> region.type().equals("PROPERTY"))
+                .filter(region -> !region.type().equals("CITY"))
+                .filter(this::matchesKind)
                 .filter(this::isVisibleInMarket)
                 .sorted((first, second) -> propertyLabel(first).compareToIgnoreCase(propertyLabel(second)))
                 .toList();
@@ -550,8 +562,37 @@ public final class RentalManagementScreen extends Screen {
         return String.join(", ", parts);
     }
 
+    private static final String[] KIND_KEYS = {
+            "gui.cityregions_realestate.kind.all",
+            "gui.cityregions_realestate.kind.house",
+            "gui.cityregions_realestate.kind.entrance",
+            "gui.cityregions_realestate.kind.premises"
+    };
+
+    private boolean isRoomKind(RegionInfo region) {
+        return region.type().equals("PROPERTY") && regions.stream()
+                .anyMatch(parent -> parent.id().equals(region.parentRegionId())
+                        && parent.type().equals("PROPERTY"));
+    }
+
+    private boolean matchesKind(RegionInfo region) {
+        return switch (kindIndex) {
+            case 1 -> region.type().equals("BUILDING");
+            case 2 -> region.type().equals("ENTRANCE");
+            case 3 -> region.type().equals("PROPERTY");
+            default -> true;
+        };
+    }
+
+    private String kindTag(RegionInfo region) {
+        String key = region.type().equals("BUILDING") ? "house"
+                : region.type().equals("ENTRANCE") ? "entrance"
+                : isRoomKind(region) ? "room" : "premises";
+        return Component.translatable("gui.cityregions_realestate.kind.tag." + key).getString();
+    }
+
     private String propertyLabel(RegionInfo property) {
-        String address = address(property);
+        String address = kindTag(property) + " " + address(property);
         if (listMode == PropertyListMode.INBOX) {
             return address + " — " + inboxNote(property);
         }

@@ -50,7 +50,7 @@ public final class RegionAccessScreen extends Screen {
         left = (width - panelWidth) / 2;
         top = (height - panelHeight) / 2;
         RegionInfo region = selectedRegion();
-        boolean hasOwner = region != null && region.type().equals(Region.Type.PROPERTY.name());
+        boolean hasOwner = region != null && !region.type().equals(Region.Type.CITY.name());
         int sideWidth = Math.min(78, Math.max(48, (panelWidth - 24) / 4));
 
         addRenderableWidget(Button.builder(
@@ -172,7 +172,7 @@ public final class RegionAccessScreen extends Screen {
                     left + 10, top + 50, 0xFFFF7777);
         } else {
             graphics.drawString(font, Component.literal(region.id()), left + 94, top + 29, 0xFFE0E7F0);
-            if (region.type().equals(Region.Type.PROPERTY.name())) {
+            if (!region.type().equals(Region.Type.CITY.name())) {
                 Component owner = region.ownerName().isEmpty()
                         ? Component.translatable("gui.cityregions_realestate.owner_unknown")
                         : Component.literal(region.ownerName());
