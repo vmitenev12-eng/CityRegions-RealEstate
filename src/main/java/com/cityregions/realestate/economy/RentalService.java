@@ -190,7 +190,10 @@ public final class RentalService {
             return true;
         }
         remaining = Math.min(remaining, period);
-        long refund = rent * remaining / period;
+        long refund = java.math.BigInteger.valueOf(rent)
+                .multiply(java.math.BigInteger.valueOf(remaining))
+                .divide(java.math.BigInteger.valueOf(period))
+                .longValueExact();
         if (refund <= 0) {
             return true;
         }

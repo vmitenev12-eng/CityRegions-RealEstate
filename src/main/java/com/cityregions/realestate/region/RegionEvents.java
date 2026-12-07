@@ -13,7 +13,6 @@ import net.minecraft.tags.BlockTags;
 import net.minecraft.world.Container;
 import net.minecraft.world.item.BucketItem;
 import net.minecraft.world.item.Items;
-import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.material.Fluids;
@@ -42,6 +41,7 @@ public final class RegionEvents {
     public void onPlayerLogout(PlayerEvent.PlayerLoggedOutEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
             playerCities.remove(player.getUUID());
+            RegionNetwork.forgetPlayer(player.getUUID());
             RegionData.get(player.serverLevel()).clearSelection(player.getUUID());
         }
     }
@@ -161,7 +161,7 @@ public final class RegionEvents {
         RegionData data = RegionData.get(level);
         String dimension = level.dimension().location().toString();
         event.getAffectedBlocks().removeIf(pos ->
-                data.findAt(pos, dimension, Region.Type.PROPERTY) != null
+                data.findAt(pos, dimension, Region.Type.PROPERTY) != null || cityBlocksBuilding(data, pos, dimension)
         );
         event.getAffectedEntities().removeIf(entity ->
                 data.findAt(entity.blockPosition(), dimension, Region.Type.PROPERTY) != null
@@ -221,30 +221,95 @@ public final class RegionEvents {
         }
         net.minecraft.resources.ResourceLocation heldKey =
                 net.minecraftforge.registries.ForgeRegistries.ITEMS.getKey(heldItem.getItem());
-        if (heldKey != null && heldKey.getNamespace().equals("littletiles")) {
-            // LittleTiles placement and edits arrive as their own actions and are judged
-            // box by box in LittleTilesRegionBridge, so the vanilla right-click must not veto them.
-            return;
-        }
-        if (heldItem.getItem() instanceof net.minecraft.world.item.BlockItem
-                && !allowed(player, placement, Region.Flag.BUILD)
+        // LittleTiles placement and edits arrive as their own actions and are judged box by box in
+        // LittleTilesRegionBridge, so only the vanilla placement veto is skipped for its items.
+        boolean littleTilesItem = heldKey != null && heldKey.getNamespace().equals("littletiles");
+        if (!littleTilesItem
+                && (heldItem.getItem() instanceof net.minecraft.world.item.BlockItem || altersWorld(heldItem))
+                && (!allowed(player, placement, Region.Flag.BUILD)
+                || actsOnClickedBlock(heldItem) && !allowed(player, target, Region.Flag.BUILD))
                 && !LittleTilesRegionBridge.mayBypassBuild(player, placement)) {
-            // Stop the placement itself so the item is not consumed or shown as a ghost block;
+            // Stop the use itself so the item is not consumed or shown as a ghost block;
             // using the clicked block (door, button, ...) is still judged by its own flag below.
             event.setUseItem(net.minecraftforge.eventbus.api.Event.Result.DENY);
             deny(player);
         }
-        Region.Flag flag = isPublicTerminal(event.getLevel().getBlockState(event.getPos()))
+        net.minecraft.world.level.block.state.BlockState clickedState = event.getLevel().getBlockState(target);
+        Region.Flag flag = isPublicTerminal(clickedState)
                 ? Region.Flag.INTERACT
-                : event.getLevel().getBlockEntity(event.getPos()) instanceof Container
+                : clickedBlockEntity instanceof net.minecraft.world.level.block.entity.SignBlockEntity
+                || changedByUse(clickedState)
+                ? Region.Flag.BUILD
+                : clickedBlockEntity instanceof Container || holdsItems(clickedState)
                 ? Region.Flag.CONTAINERS
-                : event.getLevel().getBlockState(event.getPos()).is(BlockTags.BEDS)
+                : clickedState.is(BlockTags.BEDS)
                 ? Region.Flag.USE_BEDS
                 : Region.Flag.INTERACT;
-        if (!allowed(player, event.getPos(), flag)) {
+        if (!allowed(player, target, flag)) {
             cancel(event);
             deny(player);
         }
+    }
+
+    /** Items that change the world without being blocks: buckets, fire, spawn eggs, hanging items, tools. */
+    static boolean altersWorld(net.minecraft.world.item.ItemStack stack) {
+        net.minecraft.world.item.Item item = stack.getItem();
+        return item instanceof BucketItem
+                || stack.is(Items.FLINT_AND_STEEL) || stack.is(Items.FIRE_CHARGE)
+                || item instanceof net.minecraft.world.item.SpawnEggItem
+                || item instanceof net.minecraft.world.item.HangingEntityItem
+                || item instanceof net.minecraft.world.item.ArmorStandItem
+                || item instanceof net.minecraft.world.item.BoatItem
+                || item instanceof net.minecraft.world.item.MinecartItem
+                || item instanceof net.minecraft.world.item.EndCrystalItem
+                || item instanceof net.minecraft.world.item.HoeItem
+                || item instanceof net.minecraft.world.item.AxeItem
+                || item instanceof net.minecraft.world.item.ShovelItem
+                || item instanceof net.minecraft.world.item.ShearsItem
+                || item instanceof net.minecraft.world.item.BoneMealItem;
+    }
+
+    /** Tools, fire and buckets change the block that was clicked, not only the space next to it. */
+    private static boolean actsOnClickedBlock(net.minecraft.world.item.ItemStack stack) {
+        net.minecraft.world.item.Item item = stack.getItem();
+        return item instanceof BucketItem
+                || stack.is(Items.FLINT_AND_STEEL) || stack.is(Items.FIRE_CHARGE)
+                || item instanceof net.minecraft.world.item.HoeItem
+                || item instanceof net.minecraft.world.item.AxeItem
+                || item instanceof net.minecraft.world.item.ShovelItem
+                || item instanceof net.minecraft.world.item.ShearsItem
+                || item instanceof net.minecraft.world.item.BoneMealItem;
+    }
+
+    /** Blocks whose right-click changes them (not only opens something), so it counts as building. */
+    private static boolean changedByUse(net.minecraft.world.level.block.state.BlockState state) {
+        net.minecraft.world.level.block.Block block = state.getBlock();
+        return block instanceof net.minecraft.world.level.block.FlowerPotBlock
+                || block instanceof net.minecraft.world.level.block.AbstractCauldronBlock
+                || block instanceof net.minecraft.world.level.block.JukeboxBlock
+                || block instanceof net.minecraft.world.level.block.ComposterBlock
+                || block instanceof net.minecraft.world.level.block.CandleBlock
+                || block instanceof net.minecraft.world.level.block.CandleCakeBlock
+                || block instanceof net.minecraft.world.level.block.CakeBlock
+                || block instanceof net.minecraft.world.level.block.NoteBlock
+                || block instanceof net.minecraft.world.level.block.CampfireBlock
+                || block instanceof net.minecraft.world.level.block.RespawnAnchorBlock
+                || block instanceof net.minecraft.world.level.block.SweetBerryBushBlock
+                || block instanceof net.minecraft.world.level.block.BeehiveBlock;
+    }
+
+    /** Storage-like blocks whose contents are not exposed as a plain {@link Container}. */
+    private static boolean holdsItems(net.minecraft.world.level.block.state.BlockState state) {
+        net.minecraft.world.level.block.Block block = state.getBlock();
+        return block instanceof net.minecraft.world.level.block.LecternBlock
+                || block instanceof net.minecraft.world.level.block.ChiseledBookShelfBlock
+                || block instanceof net.minecraft.world.level.block.DecoratedPotBlock;
+    }
+
+    /** City territory is closed to building by default, so mobs and explosions must not change it either. */
+    static boolean cityBlocksBuilding(RegionData data, BlockPos pos, String dimension) {
+        Region city = data.findAt(pos, dimension, Region.Type.CITY);
+        return city != null && !Boolean.TRUE.equals(city.flag(Region.Flag.BUILD));
     }
 
     @SubscribeEvent
@@ -282,7 +347,9 @@ public final class RegionEvents {
         }
         Region.Flag flag = event.getEntity() instanceof Player
                 ? Region.Flag.PVP
-                : event.getEntity() instanceof Animal
+                : event.getEntity() instanceof net.minecraft.world.entity.decoration.ArmorStand
+                ? Region.Flag.BUILD
+                : !(event.getEntity() instanceof net.minecraft.world.entity.monster.Enemy)
                 ? Region.Flag.HARM_PASSIVE
                 : null;
         if (flag != null && !allowed(player, event.getEntity().blockPosition(), flag)) {
@@ -531,8 +598,8 @@ public final class RegionEvents {
         event.setCancellationResult(net.minecraft.world.InteractionResult.FAIL);
     }
 
-    private static void deny(ServerPlayer player) {
-        com.mojang.logging.LogUtils.getLogger().info("Denied {} in {}", player.getGameProfile().getName(),
+    static void deny(ServerPlayer player) {
+        com.mojang.logging.LogUtils.getLogger().debug("Denied {} in {}", player.getGameProfile().getName(),
                 new Throwable().getStackTrace()[1].getMethodName());
         player.displayClientMessage(net.minecraft.network.chat.Component.literal("У вас нет разрешения в этом регионе."), true);
         // The client already spent the item it tried to place; resend the inventory so it comes back.

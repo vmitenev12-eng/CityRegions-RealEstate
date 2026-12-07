@@ -35,7 +35,7 @@ public final class LittleTilesRegionBridge {
             List<ChangedBox> changes = changedBoxes(player, action);
             boolean watched = PermissionLevels.effectiveLevel(player) < 3;
             if (watched) {
-                LOGGER.info("LittleTiles action {} by {}: {} checked box(es){}",
+                LOGGER.debug("LittleTiles action {} by {}: {} checked box(es){}",
                         action.getClass().getSimpleName(), player.getGameProfile().getName(),
                         changes == null ? "no" : changes.size(),
                         changes == null || changes.isEmpty() ? " (not restricted)"

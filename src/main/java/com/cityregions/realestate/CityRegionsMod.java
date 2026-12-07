@@ -20,6 +20,7 @@ public class CityRegionsMod {
         ModItems.ITEMS.register(modBus);
         RegionNetwork.register();
         MinecraftForge.EVENT_BUS.register(new RegionEvents());
+        MinecraftForge.EVENT_BUS.register(new com.cityregions.realestate.region.RegionProtectionEvents());
         MinecraftForge.EVENT_BUS.register(new PermissionLevels());
         MinecraftForge.EVENT_BUS.addListener(this::registerCommands);
     }

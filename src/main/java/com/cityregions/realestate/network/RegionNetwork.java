@@ -450,6 +450,24 @@ public final class RegionNetwork {
         GIVE_ROOM_MARKER
     }
 
+    private static final int MAX_ACTIONS_PER_SECOND = 30;
+    private static final java.util.Map<UUID, long[]> ACTION_BUDGET = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** A modified client could flood the server with actions that each rebuild a full snapshot. */
+    private static boolean withinActionBudget(UUID player) {
+        long now = System.currentTimeMillis();
+        long[] window = ACTION_BUDGET.computeIfAbsent(player, id -> new long[]{now, 0});
+        if (now - window[0] >= 1_000) {
+            window[0] = now;
+            window[1] = 0;
+        }
+        return ++window[1] <= MAX_ACTIONS_PER_SECOND;
+    }
+
+    public static void forgetPlayer(UUID player) {
+        ACTION_BUDGET.remove(player);
+    }
+
     private static final class GuiActionPacket {
         private final GuiAction action;
         private final String regionId;
@@ -582,6 +600,9 @@ public final class RegionNetwork {
         }
 
         private void handleFor(ServerPlayer player) {
+            if (!withinActionBudget(player.getUUID())) {
+                return;
+            }
             boolean publicAction = switch (action) {
                 case OPEN_GUI, REFRESH, OPEN_RENTAL, APPLY_RENTAL, DECIDE_RENTAL, END_RENTAL,
                         SET_RENT_PRICE, SET_TENANT_BUILD_ALLOWED, SET_KEEP_RENOVATION, SET_TAX_RATE, SET_MARKET_RENT,

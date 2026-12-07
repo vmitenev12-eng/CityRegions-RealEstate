@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.UUID;
 
 public final class PropertyTradeService {
+    private static final long MAX_PRICE_CENTS = 1_000_000_000_000L;
     private static final long MAX_MARKET_LISTING_MILLIS = 14L * 24 * 60 * 60 * 1_000;
     private static final long LISTING_FEE_BASIS_POINTS = 50;
     private static final long AUCTION_FEE_BASIS_POINTS = 100;
@@ -58,7 +59,7 @@ public final class PropertyTradeService {
                 || property.tenant() != null || property.rollingBack()
                 || !data.isFreeForDeal(property)
                 || (!local && !marketplace && !auction)
-                || priceCents <= 0 || priceCents > 1_000_000_000_000L) {
+                || priceCents <= 0 || priceCents > MAX_PRICE_CENTS) {
             return false;
         }
         Region city = cityFor(data, property);
@@ -195,7 +196,8 @@ public final class PropertyTradeService {
         if (property == null || property.type() != Region.Type.PROPERTY
                 || !property.auctionListed()
                 || property.owner().equals(bidder.getUUID())
-                || bidCents <= 0 || System.currentTimeMillis() >= property.saleExpiresAt()) {
+                || bidCents <= 0 || bidCents > MAX_PRICE_CENTS
+                || System.currentTimeMillis() >= property.saleExpiresAt()) {
             return false;
         }
         UUID previousBidder = property.auctionBidder();
